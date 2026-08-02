@@ -1,0 +1,11 @@
+[project]
+name = "chatbot-claude"
+version = "1.0.0"
+description = "macOS iMessage × Claude chatbot"
+requires-python = ">=3.11"
+dependencies = [
+    "anthropic>=0.69.0",
+    "python-dotenv>=1.2.2",
+    "watchdog>=4.0",
+    "pytypedstream",
+]
