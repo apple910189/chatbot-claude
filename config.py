@@ -22,35 +22,18 @@ BOT_ACCOUNT = os.getenv(
     "you@example.com"
 )
 
+# 全域預設。單一對話可用 /bot model 覆蓋，單一訊息可用行內 {...} 覆蓋。
+# 預設模型放 .env 的 DEFAULT_MODEL，人在牆內時不必改程式碼就能換成中國廠家。
 DEFAULT_CONFIG = {
-    "v": 3,
+    "v": 4,
     "effort": "low",
     "web": False,
     "show_usage": True,
     "show_cost": True,
-    "model": "claude-haiku-4-5",
+    "show_model": True,
+    "model": os.getenv("DEFAULT_MODEL", "claude-haiku-4-5"),
     "max_tokens": 16000,
     "history": 10
 }
 
-# 每百萬 tokens 的美金定價。
-MODEL_PRICES = {
-    "claude-opus-4-8": {
-        "input": 5.00,
-        "cached": 0.50,
-        "cache_write": 6.25,
-        "output": 25.00,
-    },
-    "claude-sonnet-5": {
-        "input": 3.00,
-        "cached": 0.30,
-        "cache_write": 3.75,
-        "output": 15.00,
-    },
-    "claude-haiku-4-5": {
-        "input": 1.00,
-        "cached": 0.10,
-        "cache_write": 1.25,
-        "output": 5.00,
-    }
-}
+# 模型與定價不在這裡：多廠家註冊表在 providers.py（PROVIDERS + MODELS）。
