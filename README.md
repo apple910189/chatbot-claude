@@ -1,6 +1,8 @@
 # macOS iMessage × Claude 聊天機器人
 
-跑在 macOS 本機的 iMessage bot：事件驅動監聽 `~/Library/Messages/chat.db` 的新訊息，凡是以 `/bot ` 開頭的訊息就交給 Claude Messages API 回答，再透過 AppleScript 從 Messages App 回覆。
+跑在 macOS 本機的 iMessage bot：事件驅動監聽 `~/Library/Messages/chat.db` 的新訊息，凡是以 `/bot ` 開頭的訊息就交給大型語言模型回答，再透過 AppleScript 從 Messages App 回覆。
+
+支援多家廠商的模型 —— Anthropic、OpenAI，以及 DeepSeek、通義千問、Kimi、智譜、豆包這幾家中國直連（不需 VPN）的廠家 —— 可以在訊息裡直接切換。
 
 ## 架構
 
@@ -11,9 +13,10 @@
 | `imessage_db.py` | 唯讀開啟 `~/Library/Messages/chat.db`，ROWID 游標查新訊息 |
 | `textextract.py` | 從 `text` / `attributedBody`（typedstream）精確取出訊息全文；`/bot` 前綴判斷 |
 | `store.py` | 應用自己的 SQLite（`chatbot.db`） |
-| `llm.py` | Claude Messages API 呼叫、usage/cost 計算與格式化 |
+| `llm.py` | LLM 呼叫（依廠家分派 anthropic / openai 兩條路徑）、usage/cost 計算與格式化 |
+| `providers.py` | **多廠家模型註冊表**：廠家 endpoint、金鑰環境變數、模型清單、別名與定價 |
 | `sender.py` | AppleScript 送 iMessage |
-| `vpn_guard.py` | 呼叫 API 前檢查 api.anthropic.com 可達性 |
+| `vpn_guard.py` | 呼叫 Anthropic 前檢查 api.anthropic.com 可達性（中國直連的廠家不受影響） |
 | `config.py` | 所有常數 |
 | `utils.py` | log、chat alias、成本計算 |
 
@@ -30,8 +33,20 @@
 
 ```bash
 cp .env.example .env
-# 編輯 .env，填入 ANTHROPIC_API_KEY
+# 編輯 .env，填入你要用的廠家金鑰（至少一家）
 ```
+
+`.env` 只放金鑰；**模型清單本身在 `providers.py`**。只填你要用的那幾家就好，沒填金鑰的廠家會在 `/bot models` 標成「未設」，切過去時也會提醒。想改全域預設模型就設 `DEFAULT_MODEL`（可填短別名，例如 `DEFAULT_MODEL=ds`）。
+
+| 廠家 | 金鑰環境變數 | 中國直連 |
+|---|---|---|
+| Anthropic | `ANTHROPIC_API_KEY` | ✗ 需 VPN |
+| OpenAI | `OPENAI_API_KEY` | ✗ 需 VPN |
+| DeepSeek 深度求索 | `DEEPSEEK_API_KEY` | ✓ |
+| 阿里通義千問（百煉） | `DASHSCOPE_API_KEY` | ✓ |
+| 月之暗面 Kimi | `MOONSHOT_API_KEY` | ✓ |
+| 智譜 GLM | `ZHIPU_API_KEY` | ✓ |
+| 字節豆包（火山方舟） | `ARK_API_KEY` | ✓ |
 
 ### 3. macOS 權限（必要）
 
@@ -44,7 +59,13 @@ cp .env.example .env
 uv run main.py
 ```
 
-長駐前景程序；`Ctrl-C` 乾淨退出（關閉 DB 連線並印出訊息）。
+長駐前景程序；`Ctrl-C` 乾淨退出（關閉 DB 連線並印出訊息）。啟動時第一行會印出版本號：
+
+```
+[2026-09-07 20:10:00] 啟動 chatbot-claude v1.2.0…
+```
+
+版本號的唯一來源是 `pyproject.toml` 的 `[project] version`，訊息端用 `/bot --version` 查詢。每一次改動都會遞增，變更內容記在 [CHANGELOG.md](CHANGELOG.md)。
 
 ### 5. 跑測試
 
@@ -60,11 +81,12 @@ uv run python -m unittest discover -v
 
 ```
 /bot 你好
+/bot {"model":"ds"} 用 DeepSeek 回答這題
 /bot {"model":"claude-sonnet-5","web":true} 今天台北天氣
 /bot {"history":0} 這題不要帶歷史
 ```
 
-行內設定鍵：`model`、`web`、`effort`、`show_usage`、`show_cost`、`max_tokens`、`history`（整數，覆蓋本次歷史注入則數；`0` 表示這一則不帶歷史，預設 10）。prompt 含 `---` 時只保留第一個 `---` 之後的文字。
+行內設定鍵：`model`、`web`、`effort`、`show_usage`、`show_cost`、`show_model`、`max_tokens`、`history`（整數，覆蓋本次歷史注入則數；`0` 表示這一則不帶歷史，預設 10）。prompt 含 `---` 時只保留第一個 `---` 之後的文字。
 
 ### 對話管理指令
 
@@ -74,9 +96,56 @@ uv run python -m unittest discover -v
 /bot use <id>          切換對話
 /bot delete <id>       刪除對話（軟刪除）
 /bot rename <id> <名>  對話改名（/bot 改名 <名> 改當前對話）
-/bot current           顯示目前對話
+/bot current           顯示目前對話（含使用中的模型）
+/bot models            列出所有廠家與模型
+/bot model ds          本對話改用該模型（名稱直接打，不要加角括號）
+/bot model 預設        改回全域預設模型
+/bot --version         顯示版本號（別名 -v、version、版本）
 /bot help              指令說明
 ```
+
+## 選擇模型
+
+三個層級，由窄到寬覆蓋：
+
+| 層級 | 怎麼設 | 生效範圍 |
+|---|---|---|
+| 單一訊息 | `/bot {"model":"ds"} <問題>` | 只有這一則 |
+| 單一對話 | `/bot model ds` | 這個對話往後都用，切走再切回來還在 |
+| 全域預設 | `.env` 的 `DEFAULT_MODEL` | 所有沒特別指定的對話 |
+
+模型名稱可以用正式名稱或短別名（`ds`＝`deepseek-chat`、`sonnet`＝`claude-sonnet-5`、`qwen`＝`qwen-max`…），`/bot models` 會把每個模型的別名跟價格一起列出來：
+
+```
+【DeepSeek 深度求索】中國直連
+* deepseek-chat（ds、deepseek） ¥2 / ¥3 /百萬
+  deepseek-reasoner（dsr、r1） ¥2 / ¥3 /百萬
+```
+
+回覆的第一行會寫清楚這則是誰答的（`show_model:false` 可關掉）：
+
+```
+🤖 DeepSeek Chat（deepseek-chat · DeepSeek 深度求索）
+```
+
+成本標頭跟著廠家的幣別走 —— 美國廠家印 `$`，中國廠家印 `¥`。
+
+模型名稱**直接打，不要加角括號**。文件裡的 `<名稱>` 是佔位符；不過就算你連角括號一起複製了（`/bot model <deepseek-reasoner>`），或用引號框起來，bot 也會把裝飾字元剝掉。名字打錯時會回「你是不是要打 deepseek-reasoner？」。
+
+**切換模型不需要連網**。就算目前用的是 Anthropic 而你沒開 VPN，`/bot model ds` 一樣切得動 —— 這條路徑只查資料庫與註冊表，不呼叫任何 API。
+
+**歧義保護**：`/bot model` 後面接的字要看得出是在講某個模型（正好是已知名稱、重設關鍵字，或跟某個名稱很像）才當成指令，所以 `/bot model 是什麼意思` 會照常送給模型回答。真的想強制當指令就加斜線：`/bot /model xxx`。
+
+### 要加、刪或改模型？
+
+全部在 [`providers.py`](providers.py) 一個檔案裡：
+
+- `PROVIDERS`：廠家。`kind` 決定走哪條路徑（`anthropic` 用官方 SDK；`openai` 用 OpenAI 相容的 chat.completions，中國幾家都是這種），另外有 base_url、金鑰環境變數、幣別。
+- `MODELS`：模型。掛在某個廠家底下，帶 `aliases`（短別名）與 `prices`（每百萬 token）。
+
+新增一家 OpenAI 相容的廠家只要在 `PROVIDERS` 加一筆 base_url + 金鑰變數，`MODELS` 再加幾筆模型即可，不用動 `llm.py`。
+
+⚠️ **定價是寫入當下的公告價**，廠家調價、你有企業折扣或階梯計價時都不會自動更新 —— 直接改 `MODELS` 裡的 `prices` 即可；設成 `None` 則只顯示 token 數不顯示金額。
 
 ### 註冊（access control）
 
@@ -96,6 +165,11 @@ uv run python -m unittest discover -v
 7. **自問自答**：從 `BOT_ACCOUNT` 自己傳 `/bot 測試` → 免註冊直接得到回答；檢查 `chatbot.db` 的 `messages` 表，該次來回恰好兩筆（1 筆 user + 1 筆 assistant），且 bot 的回覆不會再觸發新一輪問答（無自我迴圈）。
 8. **VPN 斷線**：關閉 VPN（或斷網）→ `/bot hi` → 收到含「請手動開啟 VPN 後再試」的錯誤回覆，程式不崩潰。
 9. **紀錄一致**：`chatbot.db` 中 `messages` / `requests` 有對應紀錄，`requests.cost` 與回覆中的 `💰 Cost` 一致。
+10. **模型清單**：`/bot models` → 看到分廠家的清單，沒填金鑰的廠家標「⚠️ 未設 XXX_API_KEY」，本對話使用中的模型標 `*`。
+11. **切換模型**：`/bot model ds` → 回「已改用 DeepSeek Chat」→ `/bot 你好` → 回覆第一行是 `🤖 DeepSeek Chat`、成本以 `¥` 計 → `/bot current` 顯示同一個模型 → `/bot model 預設` 改回全域預設。
+12. **模型記在對話上**：`/bot model ds` → `/bot new 另一個` → 這個新對話回到全域預設 → `/bot use <舊 id>` → `/bot current` 仍是 DeepSeek。
+13. **歧義保護**：`/bot model 是什麼意思` → 得到模型的回答（不是指令回應）。
+14. **單則覆蓋**：對話設在 DeepSeek 時傳 `/bot {"model":"haiku"} 你好` → 這則由 Haiku 回答，下一則自動回到 DeepSeek。
 
 ## 回音防護（自問自答不迴圈）
 
@@ -125,4 +199,7 @@ Mac 睡眠時系統凍結，bot 無法即時回覆。bot 啟動時會自動用 `
 - **啟動即退出並印完全磁碟取用權指引** → 依第 3 節第 1 點設定權限。
 - **回覆送不出去（log 顯示送信失敗）** → 檢查 Messages App 已登入 `BOT_ACCOUNT`、且終端 App 有「訊息」自動化權限。
 - **收到「請手動開啟 VPN 後再試」** → 本機到 api.anthropic.com 的路由不通，開啟 VPN 後重試即可，程式不需重啟。
+- **收到「Anthropic 回 403」** → 沒開 VPN、所在地區被擋，或金鑰無效。開 VPN，或直接 `/bot model ds` 換成中國直連的模型（切換不需要連網）。
+- **`/bot model xxx` 被當成問題拿去問模型** → 名字要看得出是模型（打錯字沒關係，會給建議）。強制當指令：`/bot /model xxx`。
+- **VPN 檢查只針對 Anthropic**：用 DeepSeek、通義千問等中國直連廠家時，這個檢查不會執行，連線失敗的錯誤訊息也不會叫你去開 VPN。
 - **VPN 檢查開關**：VPN guard 預設**關閉**（每次呼叫前的探測會拖慢回應）。VPN 常斷線時可在 `.env` 設 `ANTHROPIC_ROUTE_CHECK=1` 重新啟用；背景監控 thread 另用 `ANTHROPIC_ROUTE_MONITOR=1` 啟用。關閉時斷線錯誤仍會被攔下並回覆用戶，只是少了事前的路由探測。
