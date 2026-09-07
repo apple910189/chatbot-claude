@@ -1,25 +1,56 @@
-"""llm.py — Claude Messages API 呼叫、usage/cost 計算與格式化。"""
+"""llm.py — 多廠家 LLM 呼叫、usage/cost 計算與格式化。
+
+分派規則看 `providers.py` 的 `kind`：
+
+- `anthropic`：官方 anthropic SDK 的 Messages API。支援 adaptive thinking、
+  effort、內建 web_search，以及 stop_reason == "pause_turn" 的續跑。
+- `openai`：openai SDK 的 chat.completions。OpenAI 本家與中國幾家（DeepSeek、
+  通義千問、Kimi、智譜、豆包）共用這條路徑，差別只在 base_url 與金鑰。
+
+兩條路徑各自把 usage 正規化成同一份 totals（input 一律指「未命中快取的輸入」），
+之後的計價、標頭、metadata 就完全共用。
+"""
 
 import json
 import os
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
-from anthropic import Anthropic, APIConnectionError, APITimeoutError
-
+import providers
 from utils import calculate_cost, format_rate
 from vpn_guard import AnthropicRouteUnavailable, ensure_anthropic_route
 
 MAX_PAUSE_TURN_CONTINUATIONS = 3
 
-_client = None
+_clients = {}
 
 
-def get_client():
-    global _client
-    if _client is None:
-        _client = Anthropic(timeout=float(os.getenv("ANTHROPIC_REQUEST_TIMEOUT", "60")))
-    return _client
+def _timeout():
+    return float(os.getenv("ANTHROPIC_REQUEST_TIMEOUT", "60"))
+
+
+def get_client(provider_key):
+    """每個廠家一個 client，建好就快取（連線池不必每次重建）。"""
+    if provider_key not in _clients:
+        provider = providers.PROVIDERS[provider_key]
+        api_key = providers.require_credentials(provider_key)
+        base_url = providers.get_base_url(provider_key)
+        if provider["kind"] == "anthropic":
+            from anthropic import Anthropic
+            _clients[provider_key] = Anthropic(
+                api_key=api_key, base_url=base_url, timeout=_timeout()
+            )
+        else:
+            from openai import OpenAI
+            _clients[provider_key] = OpenAI(
+                api_key=api_key, base_url=base_url, timeout=_timeout()
+            )
+    return _clients[provider_key]
+
+
+def reset_clients():
+    """清掉 client 快取（測試用，或 .env 改了金鑰之後）。"""
+    _clients.clear()
 
 
 @dataclass
@@ -28,31 +59,199 @@ class BotAnswer:
     metadata: dict | None = None
 
 
-def is_advanced_model(model):
-    """claude-haiku 開頭的模型不支援 adaptive thinking / effort / 新版 web_search。"""
-    return not model.startswith("claude-haiku")
+@dataclass
+class RawResult:
+    """兩條 provider 路徑正規化後的共同結果。"""
+    response_id: str | None
+    body: str
+    totals: dict
+    reasoning_tokens: int | None
+    raw_usage: str
+    notes: list = field(default_factory=list)
 
 
-def _build_kwargs(config):
-    model = config["model"]
+def _empty_totals():
+    return {"input": 0, "cached": 0, "cache_write": 0, "output": 0}
+
+
+def _dump_usage(usage):
+    for attempt in (
+        lambda: usage.model_dump_json(),
+        lambda: json.dumps(usage.__dict__, default=str),
+    ):
+        try:
+            return attempt()
+        except Exception:
+            continue
+    return json.dumps(str(usage))
+
+
+def _status_error(model, exc):
+    """把 401 / 403 翻成看得懂的中文；不需要特別處理就回 None（原樣往上拋）。
+
+    Anthropic 在被封鎖的地區會回 403 "Request not allowed"，原始訊息完全看不出
+    要做什麼，所以這裡直接把兩條出路寫出來：開 VPN，或換成中國直連的模型。
+    """
+    status = getattr(exc, "status_code", None)
+    if status not in (401, 403):
+        return None
+    provider = model["provider_config"]
+    if provider.get("needs_vpn"):
+        return AnthropicRouteUnavailable(
+            f"{provider['label']} 回 {status}：可能是沒開 VPN、所在地區被擋，"
+            f"或 {provider['api_key_env']} 無效。\n"
+            "開 VPN 後重試，或用「/bot model ds」換成中國直連的模型"
+            "（/bot models 看清單，切換模型本身不需要連網）。"
+        )
+    return AnthropicRouteUnavailable(
+        f"{provider['label']} 回 {status}：請檢查 {provider['api_key_env']} 是否正確、"
+        "帳號是否有餘額或已開通該模型。"
+    )
+
+
+def _connection_error(model, exc):
+    """把連線錯誤翻成使用者看得懂的中文；牆外廠家才提 VPN。"""
+    provider = model["provider_config"]
+    if provider.get("needs_vpn"):
+        hint = "VPN 可能已斷線，請手動開啟 VPN 後再試。"
+    else:
+        hint = "請檢查網路或該廠家的服務狀態後再試。"
+    return AnthropicRouteUnavailable(f"連線 {provider['label']} 失敗：{hint}")
+
+
+# ---------------------------------------------------------------------------
+# Anthropic
+# ---------------------------------------------------------------------------
+
+def _call_anthropic(model, messages, config, notes):
     kwargs = {
-        "model": model,
-        "max_tokens": int(config.get("max_tokens", 16000)),
+        "model": model["api_model"],
+        "max_tokens": int(config.get("max_tokens", providers.DEFAULT_MAX_TOKENS)),
     }
     if config.get("web"):
-        tool_type = "web_search_20260209" if is_advanced_model(model) else "web_search_20250305"
+        # 舊模型（haiku）只吃舊版 web_search tool；用 effort 旗標區分新舊世代。
+        tool_type = "web_search_20260209" if model.get("effort") else "web_search_20250305"
         kwargs["tools"] = [{"type": tool_type, "name": "web_search"}]
-    if is_advanced_model(model):
+    if model.get("effort"):
         kwargs["thinking"] = {"type": "adaptive"}
         kwargs["output_config"] = {"effort": config.get("effort", "low")}
-    return kwargs
+
+    client = get_client(model["provider"])
+    from anthropic import APIConnectionError, APIStatusError, APITimeoutError
+
+    totals = _empty_totals()
+    current_messages = list(messages)
+    continuations = 0
+    while True:
+        ensure_anthropic_route()
+        try:
+            res = client.messages.create(messages=current_messages, **kwargs)
+        except (APIConnectionError, APITimeoutError) as e:
+            raise _connection_error(model, e) from e
+        except APIStatusError as e:
+            friendly = _status_error(model, e)
+            if friendly is not None:
+                raise friendly from e
+            raise
+        usage = res.usage
+        totals["input"] += getattr(usage, "input_tokens", 0) or 0
+        totals["cached"] += getattr(usage, "cache_read_input_tokens", 0) or 0
+        totals["cache_write"] += getattr(usage, "cache_creation_input_tokens", 0) or 0
+        totals["output"] += getattr(usage, "output_tokens", 0) or 0
+        if res.stop_reason == "pause_turn" and continuations < MAX_PAUSE_TURN_CONTINUATIONS:
+            current_messages = current_messages + [
+                {"role": "assistant", "content": res.content}
+            ]
+            continuations += 1
+            continue
+        break
+
+    body = "".join(
+        block.text for block in res.content if getattr(block, "type", None) == "text"
+    )
+    return RawResult(
+        response_id=res.id,
+        body=body,
+        totals=totals,
+        reasoning_tokens=getattr(res.usage, "reasoning_tokens", None),
+        raw_usage=_dump_usage(res.usage),
+        notes=notes,
+    )
 
 
-def _accumulate_usage(totals, usage):
-    totals["input"] += getattr(usage, "input_tokens", 0) or 0
-    totals["cached"] += getattr(usage, "cache_read_input_tokens", 0) or 0
-    totals["cache_write"] += getattr(usage, "cache_creation_input_tokens", 0) or 0
-    totals["output"] += getattr(usage, "output_tokens", 0) or 0
+# ---------------------------------------------------------------------------
+# OpenAI 相容（OpenAI 本家 + DeepSeek / 通義千問 / Kimi / 智譜 / 豆包）
+# ---------------------------------------------------------------------------
+
+def _call_openai_compatible(model, messages, config, notes):
+    provider = model["provider_config"]
+    kwargs = {
+        "model": model["api_model"],
+        "messages": [{"role": m["role"], "content": m["content"]} for m in messages],
+    }
+    # gpt-5 系列已經不收 max_tokens，只收 max_completion_tokens；其餘廠家相反。
+    token_param = provider.get("max_tokens_param", "max_tokens")
+    kwargs[token_param] = int(config.get("max_tokens", providers.DEFAULT_MAX_TOKENS))
+    if model.get("effort"):
+        kwargs["reasoning_effort"] = config.get("effort", "low")
+
+    client = get_client(model["provider"])
+    from openai import APIConnectionError, APIStatusError, APITimeoutError
+
+    try:
+        res = client.chat.completions.create(**kwargs)
+    except (APIConnectionError, APITimeoutError) as e:
+        raise _connection_error(model, e) from e
+    except APIStatusError as e:
+        friendly = _status_error(model, e)
+        if friendly is not None:
+            raise friendly from e
+        raise
+
+    usage = res.usage
+    prompt_tokens = getattr(usage, "prompt_tokens", 0) or 0
+    cached = 0
+    details = getattr(usage, "prompt_tokens_details", None)
+    if details is not None:
+        cached = getattr(details, "cached_tokens", 0) or 0
+    reasoning = None
+    out_details = getattr(usage, "completion_tokens_details", None)
+    if out_details is not None:
+        reasoning = getattr(out_details, "reasoning_tokens", None)
+
+    # OpenAI 的 prompt_tokens 含快取命中，Anthropic 的 input_tokens 不含。
+    # 這裡一律扣掉，讓 totals["input"] 在兩條路徑意義一致（= 未命中的輸入）。
+    totals = {
+        "input": max(0, prompt_tokens - cached),
+        "cached": cached,
+        "cache_write": 0,
+        "output": getattr(usage, "completion_tokens", 0) or 0,
+    }
+
+    choice = res.choices[0] if res.choices else None
+    body = ""
+    if choice is not None:
+        body = getattr(choice.message, "content", None) or ""
+
+    return RawResult(
+        response_id=getattr(res, "id", None),
+        body=body,
+        totals=totals,
+        reasoning_tokens=reasoning,
+        raw_usage=_dump_usage(usage),
+        notes=notes,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 標頭格式化
+# ---------------------------------------------------------------------------
+
+def format_model_header(model, notes):
+    line = f"🤖 {model['label']}（{model['key']} · {model['provider_config']['label']}）"
+    if notes:
+        line += " · " + "；".join(notes)
+    return line + "\n"
 
 
 def format_usage_header(totals):
@@ -66,6 +265,7 @@ def format_usage_header(totals):
 
 
 def format_cost_header(totals, costs):
+    symbol = providers.currency_symbol(costs.get("currency", "USD"))
     parts = [
         f"Input {totals['input']} * {format_rate(costs['input_rate'])}",
         f"Cached {totals['cached']} * {format_rate(costs['cached_rate'])}",
@@ -76,91 +276,75 @@ def format_cost_header(totals, costs):
         )
     parts.append(f"Output {totals['output']} * {format_rate(costs['output_rate'])}")
     return (
-        f"💰 Cost ${costs['cost']:.6f}\n"
+        f"💰 Cost {symbol}{costs['cost']:.6f}\n"
         f"= ({' + '.join(parts)}) / 1M\n"
     )
 
 
-def _dump_usage(usage):
-    try:
-        return usage.model_dump_json()
-    except Exception:
-        try:
-            return json.dumps(usage.__dict__, default=str)
-        except Exception:
-            return json.dumps(str(usage))
+# ---------------------------------------------------------------------------
+# 對外入口
+# ---------------------------------------------------------------------------
 
+def ask_llm(messages, config):
+    """依 config["model"] 決定廠家並呼叫，回傳 BotAnswer(text, metadata)。
 
-def ask_claude(messages, config):
-    """呼叫 Claude Messages API，回傳 BotAnswer(text, metadata)。
-
-    每次呼叫前先過 VPN guard；stop_reason == "pause_turn" 時把 res.content
-    以 assistant 訊息接回 messages 重送，最多續 3 次。
+    模型不在註冊表、或該廠家金鑰沒設，都會拋例外（訊息本身可直接回給使用者）。
     """
-    model = config["model"]
-    kwargs = _build_kwargs(config)
-    client = get_client()
+    model = providers.get_model(config.get("model"))
 
-    totals = {"input": 0, "cached": 0, "cache_write": 0, "output": 0}
-    current_messages = list(messages)
-    continuations = 0
+    notes = []
+    if config.get("web") and not model.get("web"):
+        notes.append("此模型不支援內建網頁搜尋，已忽略 web")
+
     start = time.monotonic()
-
-    while True:
-        ensure_anthropic_route()
-        try:
-            res = client.messages.create(messages=current_messages, **kwargs)
-        except (APIConnectionError, APITimeoutError) as e:
-            raise AnthropicRouteUnavailable(
-                "連線 Anthropic API 失敗，VPN 可能已斷線。請手動開啟 VPN 後再試。"
-            ) from e
-        _accumulate_usage(totals, res.usage)
-        if res.stop_reason == "pause_turn" and continuations < MAX_PAUSE_TURN_CONTINUATIONS:
-            current_messages = current_messages + [
-                {"role": "assistant", "content": res.content}
-            ]
-            continuations += 1
-            continue
-        break
-
+    if model["provider_config"]["kind"] == "anthropic":
+        result = _call_anthropic(model, messages, config, notes)
+    else:
+        result = _call_openai_compatible(model, messages, config, notes)
     latency_ms = int((time.monotonic() - start) * 1000)
-    body = "".join(
-        block.text for block in res.content if getattr(block, "type", None) == "text"
-    )
 
+    totals = result.totals
     costs = calculate_cost(
-        model, totals["input"], totals["cached"], totals["cache_write"], totals["output"]
+        model["key"], totals["input"], totals["cached"],
+        totals["cache_write"], totals["output"],
     )
 
     header = ""
+    if config.get("show_model", True):
+        header += format_model_header(model, result.notes)
     if config.get("show_usage"):
         header += format_usage_header(totals)
     if config.get("show_cost") and costs:
         header += format_cost_header(totals, costs)
 
-    text = f"{header}\n{body}" if header else body
+    text = f"{header}\n{result.body}" if header else result.body
 
     total_tokens = totals["input"] + totals["cached"] + totals["cache_write"] + totals["output"]
-    effort = config.get("effort") if is_advanced_model(model) else None
     metadata = {
-        "response_id": res.id,
-        "model": model,
-        "effort": effort,
-        "web_enabled": 1 if config.get("web") else 0,
+        "response_id": result.response_id,
+        "provider": model["provider"],
+        "model": model["key"],
+        "effort": config.get("effort") if model.get("effort") else None,
+        "web_enabled": 1 if (config.get("web") and model.get("web")) else 0,
         "latency_ms": latency_ms,
         "input_tokens": totals["input"],
         "real_input_tokens": totals["input"] + totals["cached"] + totals["cache_write"],
         "cached_tokens": totals["cached"],
         "output_tokens": totals["output"],
-        "reasoning_tokens": getattr(res.usage, "reasoning_tokens", None),
+        "reasoning_tokens": result.reasoning_tokens,
         "total_tokens": total_tokens,
         "input_cost": costs["input_cost"] if costs else None,
         "cached_cost": costs["cached_cost"] if costs else None,
         "output_cost": costs["output_cost"] if costs else None,
         "cost": costs["cost"] if costs else None,
+        "currency": costs["currency"] if costs else None,
         "input_rate": costs["input_rate"] if costs else None,
         "cached_rate": costs["cached_rate"] if costs else None,
         "output_rate": costs["output_rate"] if costs else None,
-        "raw_usage_json": _dump_usage(res.usage),
+        "raw_usage_json": result.raw_usage,
     }
     return BotAnswer(text=text, metadata=metadata)
+
+
+# 舊名字，保留給既有呼叫端。
+ask_claude = ask_llm
