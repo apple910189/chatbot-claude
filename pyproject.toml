@@ -1,6 +1,6 @@
 [project]
 name = "chatbot-claude"
-version = "1.0.0"
+version = "1.2.0"
 description = "macOS iMessage × Claude chatbot"
 requires-python = ">=3.11"
 dependencies = [
@@ -8,4 +8,5 @@ dependencies = [
     "python-dotenv>=1.2.2",
     "watchdog>=4.0",
     "pytypedstream",
+    "openai>=1.60",
 ]

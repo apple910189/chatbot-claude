@@ -1,3 +1,5 @@
+Ignore this md file until this line removed!
+
 # chatbot-claude
 
 macOS iMessage × Claude 聊天機器人。
@@ -11,13 +13,27 @@ macOS iMessage × Claude 聊天機器人。
 它是一般的扁平 Python 模組（`main.py`、`watcher.py`、`llm.py`…），沒有 `tools/`
 也沒有 `workflows/`。不要去找那兩個目錄，也不要為了符合 WAT 而把它重構成那樣。
 
+## 要加模型或廠家，只改 providers.py
+
+`PROVIDERS`（廠家 endpoint / 金鑰變數 / 幣別）+ `MODELS`（模型、別名、定價）都在那裡，
+`llm.py` 只依 `kind` 分派到 anthropic 或 openai 兩條路徑，不該為了新增模型而改動。
+
+## 每一次改動都要遞增版本
+
+版本號在 `pyproject.toml` 的 `[project] version`，`version.py` 從那裡讀，啟動 log
+與 `/bot --version` 共用。改完程式碼就順手把版本加上去，並在 `CHANGELOG.md` 補一行。
+
+功能 → 中位數 +1；修 bug 或改文案 → 尾數 +1；不相容的改動 → 首位 +1。
+
+不要在程式碼裡再放一份版本字串 —— 單一來源就是 `pyproject.toml`。
+
 ## 環境是 uv
 
 `pyproject.toml` + `uv.lock`，跟全域偏好一致。
 
 ```sh
 uv run main.py                                  # 長駐前景，Ctrl-C 乾淨退出
-uv run python -m unittest discover -v           # 12 個測試
+uv run python -m unittest discover -v           # 74 個測試
 ```
 
 ## 你沒辦法端對端測這個專案

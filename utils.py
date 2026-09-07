@@ -2,7 +2,8 @@
 
 from datetime import datetime
 
-from config import CHAT_ALIAS, MODEL_PRICES
+from config import CHAT_ALIAS
+from providers import get_currency, get_prices
 
 
 def log(msg):
@@ -35,8 +36,12 @@ def format_rate(rate):
 
 
 def calculate_cost(model, input_tokens, cached_tokens, cache_write_tokens, output_tokens):
-    """依 MODEL_PRICES 計算各項成本（單位：美金）。模型沒有定價時回 None。"""
-    prices = MODEL_PRICES.get(model)
+    """依 providers.MODELS 的定價計算各項成本。模型沒有定價時回 None。
+
+    幣別跟著廠家走（Anthropic / OpenAI 是美金，中國幾家是人民幣），所以回傳值
+    多帶一個 currency，讓上層知道該印 $ 還是 ¥。
+    """
+    prices = get_prices(model)
     if not prices:
         return None
     input_cost = input_tokens * prices["input"] / 1_000_000
@@ -49,6 +54,7 @@ def calculate_cost(model, input_tokens, cached_tokens, cache_write_tokens, outpu
         "cache_write_cost": cache_write_cost,
         "output_cost": output_cost,
         "cost": input_cost + cached_cost + cache_write_cost + output_cost,
+        "currency": get_currency(model) or "USD",
         "input_rate": prices["input"],
         "cached_rate": prices["cached"],
         "cache_write_rate": prices["cache_write"],
