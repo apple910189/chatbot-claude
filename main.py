@@ -23,6 +23,7 @@ from llm import BotAnswer, ask_llm
 from store import Store
 from textextract import extract_bot_prompt, extract_message_text
 from utils import log, normalize_identity, resolve_chat_alias
+from version import version_line
 
 # fallback 是防漏事件的保險網；閒置時每次醒來只做一次 ROWID 索引查詢，成本極低。
 FALLBACK_TIMEOUT_SECONDS = float(os.getenv("WATCHER_FALLBACK_SECONDS", "10"))
@@ -37,6 +38,7 @@ CONVERSATION_COMMANDS = {
     "current": {"current", "目前", "當前"},
     "model":   {"model", "模型", "換模型", "use-model"},
     "models":  {"models", "模型清單", "模型列表", "list-models"},
+    "version": {"--version", "-v", "version", "版本"},
     "help":    {"help", "commands", "指令"},
 }
 
@@ -68,6 +70,7 @@ HELP_TEXT = """指令說明：
 /bot models — 列出所有廠家與模型
 /bot model ds — 本對話改用該模型（名稱直接打，不用加角括號）
 /bot model 預設 — 改回全域預設模型
+/bot --version — 顯示版本號
 /bot help — 顯示本說明
 /bot <問題> — 向模型提問
 行內設定：/bot {"model":"ds","web":true,"history":0} 你的問題
@@ -157,7 +160,7 @@ def parse_command(prompt):
             return ("model", {"name": normalize_model_argument(rest)})
         return None
 
-    if command in ("list", "current", "help", "models"):
+    if command in ("list", "current", "help", "models", "version"):
         if rest and not forced:
             return None
         return (command, {})
@@ -217,10 +220,14 @@ def _describe_model(conv):
 
 
 def execute_command(store, user, chat, command, args):
-    user_id, chat_id = user["id"], chat["id"]
-
+    # 這兩個不看是誰問的，先處理掉，後面才需要 user / chat。
     if command == "help":
         return HELP_TEXT
+
+    if command == "version":
+        return version_line()
+
+    user_id, chat_id = user["id"], chat["id"]
 
     if command == "new":
         name = (args.get("name") or "").strip()
@@ -547,7 +554,7 @@ def start_keep_awake():
 
 
 def run():
-    log("啟動 iMessage × Claude bot…")
+    log(f"啟動 {version_line()}…")
     keep_awake = start_keep_awake()
     store = Store()
     db = MessagesDB()
