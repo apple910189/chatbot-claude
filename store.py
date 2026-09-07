@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS conversations (
     user_id INTEGER NOT NULL REFERENCES users(id),
     chat_id INTEGER,
     name TEXT NOT NULL,
+    model TEXT,                       -- 本對話指定的模型；NULL = 用全域預設
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME,
     deleted_at DATETIME
@@ -61,7 +62,9 @@ CREATE TABLE IF NOT EXISTS requests (
     conversation_id INTEGER,
     user_message_id INTEGER,
     assistant_message_id INTEGER,
+    provider TEXT,
     model TEXT,
+    currency TEXT,
     effort TEXT,
     web_enabled INTEGER,
     latency_ms INTEGER,
@@ -109,6 +112,14 @@ CREATE INDEX IF NOT EXISTS idx_requests_user_message ON requests(user_message_id
 
 DEFAULT_CONVERSATION_NAME = "未命名聊天"
 
+# 加到既有資料庫的欄位。CREATE TABLE IF NOT EXISTS 對已存在的表是 no-op，
+# 所以舊的 chatbot.db 只能靠 ALTER 補；(表, 欄位, 型別) 三元組，重跑無害。
+MIGRATIONS = [
+    ("conversations", "model", "TEXT"),
+    ("requests", "provider", "TEXT"),
+    ("requests", "currency", "TEXT"),
+]
+
 
 class Store:
     def __init__(self, path=None):
@@ -117,9 +128,20 @@ class Store:
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
         self.conn.executescript(SCHEMA)
+        self._migrate()
         self.conn.commit()
         # BOT_ACCOUNT 是唯一免註冊的帳號（啟動自測 /bot Good day! 需要它）。
         self.seed_bot_account()
+
+    def _migrate(self):
+        """補上舊資料庫缺的欄位（欄位已存在就跳過）。"""
+        for table, column, coltype in MIGRATIONS:
+            existing = {
+                row["name"]
+                for row in self.conn.execute(f"PRAGMA table_info({table})")
+            }
+            if column not in existing:
+                self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {coltype}")
 
     def close(self):
         try:
@@ -230,6 +252,14 @@ class Store:
         )
         self.conn.commit()
 
+    def set_conversation_model(self, conversation_id, model):
+        """設定本對話使用的模型；傳 None 表示改回用全域預設。"""
+        self.conn.execute(
+            "UPDATE conversations SET model = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (model, conversation_id),
+        )
+        self.conn.commit()
+
     def soft_delete_conversation(self, conversation_id):
         self.conn.execute(
             """
@@ -319,7 +349,7 @@ class Store:
     def create_request(self, **fields):
         columns = [
             "conversation_id", "user_message_id", "assistant_message_id",
-            "model", "effort", "web_enabled", "latency_ms",
+            "provider", "model", "currency", "effort", "web_enabled", "latency_ms",
             "input_tokens", "real_input_tokens", "cached_tokens", "output_tokens",
             "reasoning_tokens", "total_tokens",
             "input_cost", "cached_cost", "output_cost", "cost",
