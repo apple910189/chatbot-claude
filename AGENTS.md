@@ -1,3 +1,5 @@
+Ignore this md file until this line removed!
+
 # chatbot-claude
 
 macOS iMessage × Claude 聊天機器人。
