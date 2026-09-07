@@ -8,4 +8,5 @@ dependencies = [
     "python-dotenv>=1.2.2",
     "watchdog>=4.0",
     "pytypedstream",
+    "openai>=1.60",
 ]
