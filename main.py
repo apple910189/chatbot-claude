@@ -17,8 +17,9 @@ from config import (
     SIGNUP_SUCCESS_MESSAGE,
     BOT_ACCOUNT,
 )
+import providers
 from imessage_db import MessagesDatabaseAccessError, MessagesDB
-from llm import BotAnswer, ask_claude
+from llm import BotAnswer, ask_llm
 from store import Store
 from textextract import extract_bot_prompt, extract_message_text
 from utils import log, normalize_identity, resolve_chat_alias
@@ -34,8 +35,22 @@ CONVERSATION_COMMANDS = {
     "delete":  {"delete", "del", "rm", "刪除"},
     "rename":  {"rename", "改名"},
     "current": {"current", "目前", "當前"},
+    "model":   {"model", "模型", "換模型", "use-model"},
+    "models":  {"models", "模型清單", "模型列表", "list-models"},
     "help":    {"help", "commands", "指令"},
 }
+
+# /bot model 這幾個字代表「清掉對話模型，改回全域預設」。
+RESET_MODEL_TOKENS = {"default", "預設", "reset", "clear", "清除"}
+
+# 使用者常把說明裡的佔位符連裝飾字元一起複製（/bot model <deepseek-reasoner>），
+# 或用引號把名字框起來。解析模型名之前先把這些字元從頭尾剝掉。
+MODEL_NAME_TRIM = "<>「」『』《》【】[]（）()\"'`,.，。：:；;！!？? \t"
+
+
+def normalize_model_argument(raw):
+    """剝掉模型名前後的角括號、引號與標點：<deepseek-reasoner> → deepseek-reasoner。"""
+    return (raw or "").strip().strip(MODEL_NAME_TRIM).strip()
 
 _ALIAS_TO_COMMAND = {
     alias: name
@@ -50,24 +65,31 @@ HELP_TEXT = """指令說明：
 /bot delete <id> — 刪除對話
 /bot rename <id> <新名稱> — 對話改名（/bot 改名 <新名稱> 改當前對話）
 /bot current — 顯示目前對話
+/bot models — 列出所有廠家與模型
+/bot model ds — 本對話改用該模型（名稱直接打，不用加角括號）
+/bot model 預設 — 改回全域預設模型
 /bot help — 顯示本說明
-/bot <問題> — 向 Claude 提問
-行內設定：/bot {"model":"claude-sonnet-5","web":true,"history":0} <問題>
-可用設定鍵：model、web、effort、show_usage、show_cost、max_tokens、history"""
+/bot <問題> — 向模型提問
+行內設定：/bot {"model":"ds","web":true,"history":0} 你的問題
+可用設定鍵：model、web、effort、show_usage、show_cost、show_model、max_tokens、history
+模型優先序：行內 {...} > 本對話 /bot model > .env 的 DEFAULT_MODEL"""
 
 
 # ---------------------------------------------------------------------------
 # prompt 解析
 # ---------------------------------------------------------------------------
 
-def parse_prompt_v2(prompt):
+def parse_prompt_v2(prompt, defaults=None):
     """解析行內語法，回傳 (乾淨 prompt, 合併後 config)。
 
-    1. 第一個 {...} 若是合法 JSON dict，與 DEFAULT_CONFIG 合併（user 優先）並移除；
+    1. 第一個 {...} 若是合法 JSON dict，與 defaults 合併（user 優先）並移除；
        解析失敗就原樣保留當普通文字。
     2. 含 --- 時，只保留第一個 --- 之後的文字。
+
+    defaults 沒給就用 DEFAULT_CONFIG；handle_message 會傳入「已套上本對話模型」
+    的版本，行內 {...} 因此永遠贏過對話設定。
     """
-    config = dict(DEFAULT_CONFIG)
+    config = dict(defaults or DEFAULT_CONFIG)
     text = prompt or ""
     idx = text.find("{")
     if idx != -1:
@@ -113,7 +135,29 @@ def parse_command(prompt):
     if command is None:
         return None
 
-    if command in ("list", "current", "help"):
+    if command == "model":
+        # 「model」也可能是問題的開頭（/bot model 是什麼意思），所以只有後面
+        # 「沒東西」或「是一個單詞，且看得出是在講某個模型」才當指令。
+        #
+        # 「看得出」包含三種：正好是已知名稱、是重設關鍵字、或跟某個已知名稱
+        # 很像（打錯字）。純粹的問句（「你好」「是什麼意思」）三種都不像，
+        # 會照舊送去給模型回答。帶 / 前綴則無條件當指令。
+        if not rest:
+            return ("model", {"name": None})
+        single = rest.split()
+        if len(single) == 1:
+            name = normalize_model_argument(single[0])
+            if (
+                providers.resolve_model_key(name)
+                or name.lower() in RESET_MODEL_TOKENS
+                or providers.suggest_model(name)
+            ):
+                return ("model", {"name": name})
+        if forced:
+            return ("model", {"name": normalize_model_argument(rest)})
+        return None
+
+    if command in ("list", "current", "help", "models"):
         if rest and not forced:
             return None
         return (command, {})
@@ -154,6 +198,22 @@ def parse_command(prompt):
 
 def _describe(conv, count):
     return f"#{conv['id']} {conv['name']} ({count} 則)"
+
+
+def conversation_model(conv):
+    """本對話實際會用的模型：對話有指定就用它，否則用全域預設。"""
+    stored = conv["model"] if conv is not None else None
+    return stored or DEFAULT_CONFIG["model"]
+
+
+def _describe_model(conv):
+    key = conversation_model(conv)
+    source = "本對話設定" if (conv is not None and conv["model"]) else "全域預設"
+    try:
+        model = providers.get_model(key)
+    except providers.UnknownModel:
+        return f"{key}（{source}，⚠️ 不在模型註冊表中）"
+    return f"{model['label']}（{key} · {model['provider_config']['label']}，{source}）"
 
 
 def execute_command(store, user, chat, command, args):
@@ -222,7 +282,40 @@ def execute_command(store, user, chat, command, args):
 
     if command == "current":
         conv = store.get_active_conversation(user_id, chat_id)
-        return f"目前對話：{_describe(conv, store.count_messages(conv['id']))}"
+        return (
+            f"目前對話：{_describe(conv, store.count_messages(conv['id']))}\n"
+            f"使用模型：{_describe_model(conv)}"
+        )
+
+    if command == "models":
+        conv = store.get_active_conversation(user_id, chat_id)
+        return providers.format_model_list(current=conversation_model(conv))
+
+    if command == "model":
+        conv = store.get_active_conversation(user_id, chat_id)
+        name = normalize_model_argument(args.get("name"))
+        if not name:
+            return (
+                f"本對話使用模型：{_describe_model(conv)}\n"
+                "用 /bot models 看清單，/bot model ds 這樣切換。"
+            )
+        if name.lower() in RESET_MODEL_TOKENS:
+            store.set_conversation_model(conv["id"], None)
+            return f"已改回全域預設模型：{DEFAULT_CONFIG['model']}"
+        key = providers.resolve_model_key(name)
+        if key is None:
+            guess = providers.suggest_model(name)
+            hint = f"你是不是要打 {guess}？\n" if guess else ""
+            return f"找不到模型「{name}」。\n{hint}用 /bot models 看可用清單。"
+        store.set_conversation_model(conv["id"], key)
+        model = providers.get_model(key)
+        reply = f"對話 #{conv['id']} 已改用 {model['label']}（{key}）。"
+        if not providers.has_credentials(model["provider"]):
+            reply += (
+                f"\n⚠️ 但 {model['provider_config']['label']} 的金鑰還沒設："
+                f"請在 .env 填 {model['provider_config']['api_key_env']} 並重啟 bot。"
+            )
+        return reply
 
     return HELP_TEXT
 
@@ -231,7 +324,7 @@ def execute_command(store, user, chat, command, args):
 # 歷史注入
 # ---------------------------------------------------------------------------
 
-_DECORATION_PREFIXES = ("To: ", "Chat Info:", "⏱", "Input ", "Output ", "Total:", "💰 Cost", "= (")
+_DECORATION_PREFIXES = ("To: ", "Chat Info:", "⏱", "🤖 ", "Input ", "Output ", "Total:", "💰 Cost", "= (")
 
 
 def strip_reply_decorations(text):
@@ -378,12 +471,16 @@ def handle_message(store, row):
         return
 
     # ---- 一般問答 ----
-    clean_prompt, config = parse_prompt_v2(prompt)
+    # 先取對話（模型設定掛在上面），再解析行內設定：優先序是
+    # 行內 {...} > 對話 /bot model > DEFAULT_CONFIG（.env 的 DEFAULT_MODEL）。
+    conv = store.get_active_conversation(user["id"], chat["id"])
+    defaults = dict(DEFAULT_CONFIG)
+    defaults["model"] = conversation_model(conv)
+    clean_prompt, config = parse_prompt_v2(prompt, defaults)
     if not clean_prompt:
         safe_send(chat_name, f"To: {reply_to}\n{HELP_TEXT}", recipient_id)
         return
 
-    conv = store.get_active_conversation(user["id"], chat["id"])
     try:
         history_limit = int(config.get("history", DEFAULT_CONFIG["history"]))
     except (TypeError, ValueError):
@@ -400,7 +497,7 @@ def handle_message(store, row):
 
     messages = build_input(history, clean_prompt)
     try:
-        answer = ask_claude(messages, config)
+        answer = ask_llm(messages, config)
     except Exception as e:
         log(f"LLM 呼叫失敗：{e}")
         answer = BotAnswer(text=f"⚠️ 發生錯誤：{e}", metadata=None)
