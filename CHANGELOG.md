@@ -7,6 +7,21 @@
 規則：使用者看得到的新功能 → 中位數 +1；只修 bug 或改文案 → 尾數 +1；
 不相容的改動（例如指令改名、資料庫欄位語意變更）→ 首位 +1。
 
+## 1.3.0
+
+- **DeepSeek 支援 `{"web":true}` 內建網頁搜尋**。它的搜尋只存在於 Anthropic
+  相容端點，所以開了搜尋會整個換協定與網址送出，關掉就回到原本的 OpenAI
+  端點；這件事描述在廠家設定的 `web_endpoint` 裡，`llm.py` 依路由分派。
+- 回覆標頭顯示實際搜尋次數（`🔎 搜尋 2 次`），`/bot models` 清單標出哪些模型
+  支援搜尋，`requests` 表新增 `web_search_requests` 欄位。
+- **修正 DeepSeek 的模型名稱與定價**。`deepseek-chat` / `deepseek-reasoner`
+  已經退役（打過去會被靜默對應到 `deepseek-flash`），改掛現役的
+  `deepseek-flash` 與 `deepseek-v4-pro`。定價原本寫成人民幣 ¥2/¥3，官方文件
+  其實是美金 —— 改成 $0.3/$1.2 與 $1.32/$3.96（尖峰價，離峰約半價）。
+- 搜尋用的 tool 版本改由模型設定明寫（`web_tool_type`），不再從 effort 旗標
+  猜世代。
+- 模型沒輸出正文時（`max_tokens` 被思考與搜尋用完）回一段說明而不是空白。
+
 ## 1.2.0
 
 - 新增版本號：啟動 log 印出 `chatbot-claude vX.Y.Z`，訊息端可用
