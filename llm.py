@@ -178,6 +178,9 @@ def _call_anthropic(model, messages, config, notes, route=None):
             continue
         break
 
+    if res.stop_reason == "max_tokens":
+        notes.append(f"max_tokens={kwargs['max_tokens']} 用完，回覆被截斷")
+
     body = "".join(
         block.text for block in res.content if getattr(block, "type", None) == "text"
     )
@@ -245,6 +248,8 @@ def _call_openai_compatible(model, messages, config, notes, route=None):
     body = ""
     if choice is not None:
         body = getattr(choice.message, "content", None) or ""
+        if getattr(choice, "finish_reason", None) == "length":
+            notes.append(f"max_tokens={kwargs[token_param]} 用完，回覆被截斷")
 
     return RawResult(
         response_id=getattr(res, "id", None),

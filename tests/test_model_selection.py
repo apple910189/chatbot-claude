@@ -479,3 +479,12 @@ class DeepSeekWebSearchTest(unittest.TestCase):
         llm.ask_llm([{"role": "user", "content": "hi"}], {**base, "web": False})
         llm.ask_llm([{"role": "user", "content": "hi"}], {**base, "web": True})
         self.assertIsNot(llm._clients["deepseek"], llm._clients["deepseek@web"])
+
+    def test_額度用完導致空正文時要解釋原因(self):
+        """搜尋結果與思考都吃 max_tokens，額度不夠時模型可能還沒寫正文就被截斷。
+        實測 max_tokens=400 開搜尋就會這樣，回一片空白等於什麼都沒說。"""
+        client = _FakeAnthropicClient(text="", stop_reason="max_tokens")
+        answer = self._ask(client, {"max_tokens": 400})
+        self.assertIn("沒有輸出正文", answer.text)
+        self.assertIn("max_tokens=400", answer.text)
+        self.assertIn("回覆被截斷", answer.text)
