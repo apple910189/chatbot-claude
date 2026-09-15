@@ -114,27 +114,57 @@ uv run python -m unittest discover -v
 | 單一對話 | `/bot model ds` | 這個對話往後都用，切走再切回來還在 |
 | 全域預設 | `.env` 的 `DEFAULT_MODEL` | 所有沒特別指定的對話 |
 
-模型名稱可以用正式名稱或短別名（`ds`＝`deepseek-chat`、`sonnet`＝`claude-sonnet-5`、`qwen`＝`qwen-max`…），`/bot models` 會把每個模型的別名跟價格一起列出來：
+模型名稱可以用正式名稱或短別名（`ds`＝`deepseek-flash`、`sonnet`＝`claude-sonnet-5`、`qwen`＝`qwen-max`…），`/bot models` 會把每個模型的別名跟價格一起列出來：
 
 ```
 【DeepSeek 深度求索】中國直連
-* deepseek-chat（ds、deepseek） ¥2 / ¥3 /百萬
-  deepseek-reasoner（dsr、r1） ¥2 / ¥3 /百萬
+* deepseek-flash（ds、deepseek、flash） $0.3 / $1.2 /百萬 🔎
+  deepseek-v4-pro（dspro、v4pro） $1.32 / $3.96 /百萬 🔎
 ```
+
+`🔎` 表示這個模型支援 `{"web":true}` 內建網頁搜尋。
 
 回覆的第一行會寫清楚這則是誰答的（`show_model:false` 可關掉）：
 
 ```
-🤖 DeepSeek Chat（deepseek-chat · DeepSeek 深度求索）
+🤖 DeepSeek Flash（deepseek-flash · DeepSeek 深度求索） · 🔎 搜尋 2 次
 ```
 
 成本標頭跟著廠家的幣別走 —— 美國廠家印 `$`，中國廠家印 `¥`。
 
-模型名稱**直接打，不要加角括號**。文件裡的 `<名稱>` 是佔位符；不過就算你連角括號一起複製了（`/bot model <deepseek-reasoner>`），或用引號框起來，bot 也會把裝飾字元剝掉。名字打錯時會回「你是不是要打 deepseek-reasoner？」。
+模型名稱**直接打，不要加角括號**。文件裡的 `<名稱>` 是佔位符；不過就算你連角括號一起複製了（`/bot model <deepseek-flash>`），或用引號框起來，bot 也會把裝飾字元剝掉。名字打錯時會回「你是不是要打 deepseek-flash？」，退役的舊名稱也會被指向現役模型。
 
 **切換模型不需要連網**。就算目前用的是 Anthropic 而你沒開 VPN，`/bot model ds` 一樣切得動 —— 這條路徑只查資料庫與註冊表，不呼叫任何 API。
 
 **歧義保護**：`/bot model` 後面接的字要看得出是在講某個模型（正好是已知名稱、重設關鍵字，或跟某個名稱很像）才當成指令，所以 `/bot model 是什麼意思` 會照常送給模型回答。真的想強制當指令就加斜線：`/bot /model xxx`。
+
+### 網頁搜尋
+
+`/bot {"web":true} <問題>` 讓模型自己上網查。目前支援的是 Claude 全系列與
+DeepSeek 兩個模型（`/bot models` 清單上標 `🔎` 的）。不支援的模型不會報錯，
+只會在模型那行註記「已忽略 web」。
+
+```
+/bot {"web":true} 今天有什麼重大科技新聞？
+```
+
+回覆標頭會寫出實際搜了幾次：
+
+```
+🤖 DeepSeek Flash（deepseek-flash · DeepSeek 深度求索） · 🔎 搜尋 2 次
+```
+
+**DeepSeek 的搜尋是走另一個端點的。** 它的內建搜尋只存在於 Anthropic 相容端點
+（`https://api.deepseek.com/anthropic`）—— OpenAI 相容端點送 `web_search` 會被
+擋下（`400 unknown variant web_search, expected function`），Responses 端點收下
+但實際不搜（官方文件寫明 Ignored）。所以 `web:true` 時整個請求會改用 Anthropic
+協定送，關掉搜尋就回到原本的 OpenAI 端點。這件事包在 `providers.py` 的
+`web_endpoint` 設定裡，用起來沒有差別。
+
+**搜尋很吃 token。** 搜尋結果會整段進到輸入裡 —— 實測同一個問題，關搜尋是 49
+個輸入 token，開搜尋變成 18,802 個，延遲從 2.5 秒變 7.1 秒。`max_tokens` 太小時
+模型可能把額度花在思考與搜尋上、還沒寫到正文就被截斷，這時會回一段說明而不是
+空白。預設的 16000 夠用。
 
 ### 要加、刪或改模型？
 
@@ -170,6 +200,10 @@ uv run python -m unittest discover -v
 12. **模型記在對話上**：`/bot model ds` → `/bot new 另一個` → 這個新對話回到全域預設 → `/bot use <舊 id>` → `/bot current` 仍是 DeepSeek。
 13. **歧義保護**：`/bot model 是什麼意思` → 得到模型的回答（不是指令回應）。
 14. **單則覆蓋**：對話設在 DeepSeek 時傳 `/bot {"model":"haiku"} 你好` → 這則由 Haiku 回答，下一則自動回到 DeepSeek。
+15. **DeepSeek 搜尋**：`/bot model ds` → `/bot {"web":true} 今天有什麼重大科技新聞？` → 回覆標頭出現 `🔎 搜尋 N 次`，內容是今天的事，輸入 token 明顯變大（上萬）。
+16. **搜尋關閉的對照**：同一個問題不帶 `web` → 沒有 `🔎`，模型答不出今天的事。
+17. **不支援的模型**：`/bot {"model":"qwen","web":true} 你好` → 模型那行出現「已忽略 web」，不報錯。
+18. **版本**：`/bot --version` → `chatbot-claude v1.3.0`。
 
 ## 回音防護（自問自答不迴圈）
 
