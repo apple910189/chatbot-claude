@@ -12,10 +12,10 @@ from utils import calculate_cost
 
 class ResolveModelKeyTest(unittest.TestCase):
     def test_正式名稱直接命中(self):
-        self.assertEqual(providers.resolve_model_key("deepseek-chat"), "deepseek-chat")
+        self.assertEqual(providers.resolve_model_key("deepseek-flash"), "deepseek-flash")
 
     def test_短別名(self):
-        self.assertEqual(providers.resolve_model_key("ds"), "deepseek-chat")
+        self.assertEqual(providers.resolve_model_key("ds"), "deepseek-flash")
         self.assertEqual(providers.resolve_model_key("sonnet"), "claude-sonnet-5")
 
     def test_大小寫與前後空白都容忍(self):
@@ -42,8 +42,8 @@ class ResolveModelKeyTest(unittest.TestCase):
 class GetModelTest(unittest.TestCase):
     def test_回傳廠家設定與正式_key(self):
         model = providers.get_model("ds")
-        self.assertEqual(model["key"], "deepseek-chat")
-        self.assertEqual(model["api_model"], "deepseek-chat")
+        self.assertEqual(model["key"], "deepseek-flash")
+        self.assertEqual(model["api_model"], "deepseek-flash")
         self.assertEqual(model["provider_config"]["kind"], "openai")
 
     def test_不認得就拋_UnknownModel(self):
@@ -52,22 +52,28 @@ class GetModelTest(unittest.TestCase):
 
 
 class CurrencyTest(unittest.TestCase):
-    def test_中國廠家用人民幣_美國廠家用美金(self):
-        self.assertEqual(providers.get_currency("deepseek-chat"), "CNY")
+    def test_幣別跟著廠家設定走(self):
+        """DeepSeek 官方定價表是美金，不要因為它是中國廠家就想當然爾用人民幣。"""
+        self.assertEqual(providers.get_currency("deepseek-flash"), "USD")
         self.assertEqual(providers.get_currency("qwen-max"), "CNY")
         self.assertEqual(providers.get_currency("claude-sonnet-5"), "USD")
         self.assertEqual(providers.get_currency("gpt-5.1"), "USD")
 
     def test_計價帶出幣別(self):
-        cost = calculate_cost("deepseek-chat", 1_000_000, 0, 0, 0)
+        cost = calculate_cost("qwen-max", 1_000_000, 0, 0, 0)
         self.assertEqual(cost["currency"], "CNY")
-        self.assertAlmostEqual(cost["cost"], 2.0)
+        self.assertAlmostEqual(cost["cost"], 2.4)
+
+    def test_deepseek_以美金計價(self):
+        cost = calculate_cost("deepseek-flash", 1_000_000, 0, 0, 0)
+        self.assertEqual(cost["currency"], "USD")
+        self.assertAlmostEqual(cost["cost"], 0.30)
 
     def test_沒定價的模型回_None(self):
         self.assertIsNone(calculate_cost("查無此模型", 1, 1, 1, 1))
 
     def test_價格摘要用對貨幣符號(self):
-        self.assertTrue(providers.format_price_summary("deepseek-chat").startswith("¥"))
+        self.assertTrue(providers.format_price_summary("qwen-max").startswith("¥"))
         self.assertTrue(providers.format_price_summary("claude-sonnet-5").startswith("$"))
 
 
@@ -76,7 +82,7 @@ class FormatModelListTest(unittest.TestCase):
         text = providers.format_model_list(current="ds")
         starred = [line for line in text.split("\n") if line.startswith("* ")]
         self.assertEqual(len(starred), 1)
-        self.assertIn("deepseek-chat", starred[0])
+        self.assertIn("deepseek-flash", starred[0])
 
     def test_沒設金鑰的廠家會被標出來(self):
         old = os.environ.pop("DEEPSEEK_API_KEY", None)

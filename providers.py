@@ -54,7 +54,8 @@ PROVIDERS = {
         "base_url": "https://api.deepseek.com/v1",
         "base_url_env": "DEEPSEEK_BASE_URL",
         "api_key_env": "DEEPSEEK_API_KEY",
-        "currency": "CNY",
+        # 官方英文文件的定價表以美金計，不是人民幣。
+        "currency": "USD",
         "needs_vpn": False,
         "note": "中國直連",
     },
@@ -152,19 +153,23 @@ MODELS = {
     },
 
     # ---- DeepSeek ----
-    "deepseek-chat": {
+    # 舊的 deepseek-chat / deepseek-reasoner 已經退役，打過去會被靜默對應到
+    # deepseek-flash（回應的 model 欄位會寫實際模型）。這裡直接掛現役名稱。
+    # 定價是尖峰時段的公告價；離峰（UTC 16:30–00:30）約為半價，所以顯示的
+    # 金額是上限而不是精確值。
+    "deepseek-flash": {
         "provider": "deepseek",
-        "label": "DeepSeek Chat",
-        "aliases": ("ds", "deepseek"),
-        "prices": {"input": 2.00, "cached": 0.20, "cache_write": 0, "output": 3.00},
+        "label": "DeepSeek Flash",
+        "aliases": ("ds", "deepseek", "flash"),
+        "prices": {"input": 0.30, "cached": 0.006, "cache_write": 0, "output": 1.20},
         "web": False,
         "effort": False,
     },
-    "deepseek-reasoner": {
+    "deepseek-v4-pro": {
         "provider": "deepseek",
-        "label": "DeepSeek Reasoner",
-        "aliases": ("dsr", "r1"),
-        "prices": {"input": 2.00, "cached": 0.20, "cache_write": 0, "output": 3.00},
+        "label": "DeepSeek V4 Pro",
+        "aliases": ("dspro", "v4pro"),
+        "prices": {"input": 1.32, "cached": 0.044, "cache_write": 0, "output": 3.96},
         "web": False,
         "effort": False,
     },
@@ -256,7 +261,7 @@ def suggest_model(name):
     """名字打錯時猜使用者想要哪個模型；猜不到回 None。
 
     用途是把「打錯的模型名」跟「以 model 開頭的問題」分開：前者跟某個已知名稱
-    很像（deepseek-reasner → deepseek-reasoner），後者不像任何模型名。
+    很像（deepseek-flsh → deepseek-flash），後者不像任何模型名。
     """
     if not name:
         return None
@@ -374,6 +379,6 @@ def format_model_list(current=None):
                 f" {format_price_summary(model_key)} /百萬"
             )
         lines.append("")
-    lines.append("切換本對話：/bot model deepseek-chat（或短別名 /bot model ds）")
+    lines.append("切換本對話：/bot model deepseek-flash（或短別名 /bot model ds）")
     lines.append('只換這一則：/bot {"model":"ds"} 你的問題')
     return "\n".join(lines).strip()

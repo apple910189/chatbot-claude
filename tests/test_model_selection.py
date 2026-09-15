@@ -50,8 +50,8 @@ class ParseModelCommandTest(unittest.TestCase):
         """實際踩到的坑：使用者把說明裡的 <名稱> 連角括號一起複製，
         整句於是被當成問題送給模型回答。"""
         self.assertEqual(
-            main.parse_command("model <deepseek-reasoner>"),
-            ("model", {"name": "deepseek-reasoner"}),
+            main.parse_command("model <deepseek-flash>"),
+            ("model", {"name": "deepseek-flash"}),
         )
 
     def test_各種引號括號都剝掉(self):
@@ -67,8 +67,8 @@ class ParseModelCommandTest(unittest.TestCase):
 
     def test_打錯字會被當成指令而不是問題(self):
         """打錯的模型名跟已知名稱很像，應該回「你是不是要…」而不是丟給模型。"""
-        parsed = main.parse_command("model deepseek-reasner")
-        self.assertEqual(parsed, ("model", {"name": "deepseek-reasner"}))
+        parsed = main.parse_command("model deepseek-flsh")
+        self.assertEqual(parsed, ("model", {"name": "deepseek-flsh"}))
 
     def test_剝掉裝飾後仍不像模型名的還是問題(self):
         self.assertIsNone(main.parse_command("model 你好"))
@@ -102,8 +102,8 @@ class ConversationModelTest(unittest.TestCase):
 
     def test_切換後持久化(self):
         self._run("model", {"name": "ds"})
-        self.assertEqual(self._conv()["model"], "deepseek-chat")
-        self.assertEqual(main.conversation_model(self._conv()), "deepseek-chat")
+        self.assertEqual(self._conv()["model"], "deepseek-flash")
+        self.assertEqual(main.conversation_model(self._conv()), "deepseek-flash")
 
     def test_用別名切換會存成正式_key(self):
         self._run("model", {"name": "SONNET"})
@@ -121,19 +121,19 @@ class ConversationModelTest(unittest.TestCase):
         self.assertIsNone(self._conv()["model"])
 
     def test_帶角括號也能切換(self):
-        self._run("model", {"name": "<deepseek-reasoner>"})
-        self.assertEqual(self._conv()["model"], "deepseek-reasoner")
+        self._run("model", {"name": "<deepseek-v4-pro>"})
+        self.assertEqual(self._conv()["model"], "deepseek-v4-pro")
 
     def test_打錯字會給建議(self):
-        reply = self._run("model", {"name": "deepseek-reasner"})
-        self.assertIn("你是不是要打 deepseek-reasoner", reply)
+        reply = self._run("model", {"name": "deepseek-flsh"})
+        self.assertIn("你是不是要打 deepseek-flash", reply)
         self.assertIsNone(self._conv()["model"])
 
     def test_切換模型完全不碰網路(self):
         """沒 VPN 時也必須切得動：這條路徑只有 DB 與註冊表查詢。"""
         llm.reset_clients()
         self._run("model", {"name": "ds"})
-        self.assertEqual(self._conv()["model"], "deepseek-chat")
+        self.assertEqual(self._conv()["model"], "deepseek-flash")
         self.assertEqual(llm._clients, {})
 
     def test_沒金鑰會附警告(self):
@@ -147,16 +147,16 @@ class ConversationModelTest(unittest.TestCase):
         second = self.store.create_conversation(self.user["id"], self.chat["id"], "另一個")
         self.store.set_active_conversation(self.user["id"], self.chat["id"], second["id"])
         self._run("model", {"name": "haiku"})
-        self.assertEqual(self.store.get_conversation(first["id"])["model"], "deepseek-chat")
+        self.assertEqual(self.store.get_conversation(first["id"])["model"], "deepseek-flash")
         self.assertEqual(self.store.get_conversation(second["id"])["model"], "claude-haiku-4-5")
 
     def test_models_清單標出本對話模型(self):
         self._run("model", {"name": "ds"})
-        self.assertIn("* deepseek-chat", self._run("models", {}))
+        self.assertIn("* deepseek-flash", self._run("models", {}))
 
     def test_行內設定贏過對話設定(self):
         conv = self._conv()
-        self.store.set_conversation_model(conv["id"], "deepseek-chat")
+        self.store.set_conversation_model(conv["id"], "deepseek-flash")
         defaults = dict(DEFAULT_CONFIG)
         defaults["model"] = main.conversation_model(self._conv())
         _, config = main.parse_prompt_v2('{"model":"sonnet"} 你好', defaults)
@@ -164,11 +164,11 @@ class ConversationModelTest(unittest.TestCase):
 
     def test_沒行內設定就用對話設定(self):
         conv = self._conv()
-        self.store.set_conversation_model(conv["id"], "deepseek-chat")
+        self.store.set_conversation_model(conv["id"], "deepseek-flash")
         defaults = dict(DEFAULT_CONFIG)
         defaults["model"] = main.conversation_model(self._conv())
         _, config = main.parse_prompt_v2("你好", defaults)
-        self.assertEqual(config["model"], "deepseek-chat")
+        self.assertEqual(config["model"], "deepseek-flash")
 
 
 class MigrationTest(unittest.TestCase):
@@ -273,19 +273,19 @@ class OpenAICompatibleTest(unittest.TestCase):
         self.assertEqual(answer.metadata["real_input_tokens"], 1000)
         self.assertEqual(answer.metadata["total_tokens"], 1200)
 
-    def test_成本用人民幣計價(self):
+    def test_deepseek_成本用美金(self):
         client = _FakeClient(_FakeUsage(prompt=1_000_000, cached=0, completion=0))
         answer = self._ask(client)
-        self.assertEqual(answer.metadata["currency"], "CNY")
-        self.assertAlmostEqual(answer.metadata["cost"], 2.0)
-        self.assertIn("💰 Cost ¥", answer.text)
+        self.assertEqual(answer.metadata["currency"], "USD")
+        self.assertAlmostEqual(answer.metadata["cost"], 0.30)
+        self.assertIn("💰 Cost $", answer.text)
 
     def test_標頭寫出用了哪個模型(self):
         client = _FakeClient(_FakeUsage(prompt=10, cached=0, completion=5))
         answer = self._ask(client)
-        self.assertIn("🤖 DeepSeek Chat", answer.text)
+        self.assertIn("🤖 DeepSeek Flash", answer.text)
         self.assertEqual(answer.metadata["provider"], "deepseek")
-        self.assertEqual(answer.metadata["model"], "deepseek-chat")
+        self.assertEqual(answer.metadata["model"], "deepseek-flash")
 
     def test_不支援_web_會註記而不是報錯(self):
         client = _FakeClient(_FakeUsage(prompt=10, cached=0, completion=5))
