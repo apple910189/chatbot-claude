@@ -280,6 +280,15 @@ class OpenAICompatibleTest(unittest.TestCase):
         self.assertAlmostEqual(answer.metadata["cost"], 0.30)
         self.assertIn("💰 Cost $", answer.text)
 
+    def test_中國廠家用人民幣(self):
+        client = _FakeClient(_FakeUsage(prompt=1_000_000, cached=0, completion=0))
+        llm._clients["qwen"] = client
+        config = dict(DEFAULT_CONFIG)
+        config["model"] = "qwen"
+        answer = llm.ask_llm([{"role": "user", "content": "hi"}], config)
+        self.assertEqual(answer.metadata["currency"], "CNY")
+        self.assertIn("💰 Cost ¥", answer.text)
+
     def test_標頭寫出用了哪個模型(self):
         client = _FakeClient(_FakeUsage(prompt=10, cached=0, completion=5))
         answer = self._ask(client)
@@ -289,7 +298,10 @@ class OpenAICompatibleTest(unittest.TestCase):
 
     def test_不支援_web_會註記而不是報錯(self):
         client = _FakeClient(_FakeUsage(prompt=10, cached=0, completion=5))
-        answer = self._ask(client, {"web": True})
+        llm._clients["qwen"] = client
+        config = dict(DEFAULT_CONFIG)
+        config.update({"model": "qwen", "web": True})
+        answer = llm.ask_llm([{"role": "user", "content": "hi"}], config)
         self.assertIn("不支援內建網頁搜尋", answer.text)
         self.assertEqual(answer.metadata["web_enabled"], 0)
         self.assertNotIn("tools", client.captured)
@@ -367,3 +379,103 @@ class StatusErrorTest(unittest.TestCase):
 
     def test_其他狀態碼不攔截(self):
         self.assertIsNone(llm._status_error(providers.get_model("haiku"), self._err(500)))
+
+
+# --- 網頁搜尋路由：DeepSeek 開了 web 會整個換到 Anthropic 協定 ---
+
+class _FakeAnthropicUsage:
+    def __init__(self, searches=0, input_tokens=100, output_tokens=50):
+        self.input_tokens = input_tokens
+        self.cache_read_input_tokens = 0
+        self.cache_creation_input_tokens = 0
+        self.output_tokens = output_tokens
+        self.server_tool_use = type("S", (), {"web_search_requests": searches})()
+
+    def model_dump_json(self):
+        return json.dumps({"input_tokens": self.input_tokens})
+
+
+class _FakeAnthropicClient:
+    """anthropic SDK 形狀：client.messages.create → .content / .usage / .stop_reason"""
+
+    def __init__(self, text="（搜尋後的回答）", searches=2, stop_reason="end_turn"):
+        self.captured = {}
+        blocks = []
+        if searches:
+            blocks.append(type("B", (), {"type": "server_tool_use"})())
+            blocks.append(type("B", (), {"type": "web_search_tool_result"})())
+        if text:
+            blocks.append(type("B", (), {"type": "text", "text": text})())
+        res = type("R", (), {
+            "id": "msg_x", "content": blocks, "stop_reason": stop_reason,
+            "usage": _FakeAnthropicUsage(searches=searches),
+        })()
+        outer = self
+
+        class M:
+            def create(self, **kw):
+                outer.captured = kw
+                return res
+
+        self.messages = M()
+
+
+class DeepSeekWebSearchTest(unittest.TestCase):
+    """DeepSeek 的內建搜尋只在 Anthropic 相容端點上，實測過：
+    OpenAI 端點送 web_search 會 400，Responses 端點收下但不搜。"""
+
+    def setUp(self):
+        llm.reset_clients()
+        os.environ["DEEPSEEK_API_KEY"] = "sk-test"
+
+    def tearDown(self):
+        llm.reset_clients()
+
+    def _ask(self, client, overrides):
+        llm._clients["deepseek@web"] = client
+        config = dict(DEFAULT_CONFIG)
+        config.update({"model": "ds", "web": True})
+        config.update(overrides)
+        return llm.ask_llm([{"role": "user", "content": "今天的新聞"}], config)
+
+    def test_開了_web_就走_anthropic_路徑並帶上_tool(self):
+        client = _FakeAnthropicClient()
+        answer = self._ask(client, {})
+        self.assertEqual(
+            client.captured["tools"],
+            [{"type": "web_search_20250305", "name": "web_search"}],
+        )
+        self.assertEqual(answer.metadata["web_enabled"], 1)
+
+    def test_搜尋次數會記錄也會顯示(self):
+        answer = self._ask(_FakeAnthropicClient(searches=2), {})
+        self.assertEqual(answer.metadata["web_search_requests"], 2)
+        self.assertIn("🔎 搜尋 2 次", answer.text)
+
+    def test_不送_anthropic_專屬的思考參數給_deepseek(self):
+        """thinking / output_config 是 Anthropic 自己的，DeepSeek 會收下並忽略，
+        但沒必要送 —— 送了等於在相容層上賭對方永遠容忍。"""
+        client = _FakeAnthropicClient()
+        self._ask(client, {"effort": "high"})
+        self.assertNotIn("thinking", client.captured)
+        self.assertNotIn("output_config", client.captured)
+
+    def test_關掉_web_就回到_openai_端點(self):
+        openai_client = _FakeClient(_FakeUsage(prompt=10, cached=0, completion=5))
+        llm._clients["deepseek"] = openai_client
+        config = dict(DEFAULT_CONFIG)
+        config.update({"model": "ds", "web": False})
+        answer = llm.ask_llm([{"role": "user", "content": "hi"}], config)
+        self.assertEqual(answer.metadata["web_enabled"], 0)
+        self.assertEqual(answer.metadata["web_search_requests"], 0)
+        self.assertIn("max_tokens", openai_client.captured)
+
+    def test_兩條路由各自持有_client(self):
+        """共用 client 會把 base_url 弄錯：一邊是 /v1，一邊是 /anthropic。"""
+        llm._clients["deepseek"] = _FakeClient(_FakeUsage(prompt=1, cached=0, completion=1))
+        llm._clients["deepseek@web"] = _FakeAnthropicClient()
+        base = dict(DEFAULT_CONFIG)
+        base["model"] = "ds"
+        llm.ask_llm([{"role": "user", "content": "hi"}], {**base, "web": False})
+        llm.ask_llm([{"role": "user", "content": "hi"}], {**base, "web": True})
+        self.assertIsNot(llm._clients["deepseek"], llm._clients["deepseek@web"])

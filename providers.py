@@ -17,6 +17,7 @@ OpenAI 相容端點，所以共用同一條程式路徑，換的只有 base_url 
 
 import difflib
 import os
+from dataclasses import dataclass
 
 from dotenv import load_dotenv
 
@@ -58,6 +59,14 @@ PROVIDERS = {
         "currency": "USD",
         "needs_vpn": False,
         "note": "中國直連",
+        # DeepSeek 的內建網頁搜尋只存在於 Anthropic 相容端點。OpenAI 端點送
+        # web_search 會被擋下（400 unknown variant `web_search`, expected
+        # `function`），Responses 端點收下但實際不搜（官方文件寫明 Ignored）。
+        # 所以 web=true 時整個請求改走 Anthropic 協定，其餘情況維持原路。
+        "web_endpoint": {
+            "kind": "anthropic",
+            "base_url": "https://api.deepseek.com/anthropic",
+        },
     },
     "qwen": {
         "label": "阿里通義千問",
@@ -114,7 +123,7 @@ MODELS = {
         "label": "Claude Opus 4.8",
         "aliases": ("opus",),
         "prices": {"input": 5.00, "cached": 0.50, "cache_write": 6.25, "output": 25.00},
-        "web": True,
+        "web_tool_type": "web_search_20260209",
         "effort": True,
     },
     "claude-sonnet-5": {
@@ -122,7 +131,7 @@ MODELS = {
         "label": "Claude Sonnet 5",
         "aliases": ("sonnet",),
         "prices": {"input": 3.00, "cached": 0.30, "cache_write": 3.75, "output": 15.00},
-        "web": True,
+        "web_tool_type": "web_search_20260209",
         "effort": True,
     },
     "claude-haiku-4-5": {
@@ -130,7 +139,7 @@ MODELS = {
         "label": "Claude Haiku 4.5",
         "aliases": ("haiku",),
         "prices": {"input": 1.00, "cached": 0.10, "cache_write": 1.25, "output": 5.00},
-        "web": True,
+        "web_tool_type": "web_search_20250305",
         "effort": False,
     },
 
@@ -140,7 +149,6 @@ MODELS = {
         "label": "GPT-5.1",
         "aliases": ("gpt", "gpt5"),
         "prices": {"input": 1.25, "cached": 0.125, "cache_write": 0, "output": 10.00},
-        "web": False,
         "effort": True,
     },
     "gpt-5-mini": {
@@ -148,7 +156,6 @@ MODELS = {
         "label": "GPT-5 mini",
         "aliases": ("mini", "gpt5mini"),
         "prices": {"input": 0.25, "cached": 0.025, "cache_write": 0, "output": 2.00},
-        "web": False,
         "effort": True,
     },
 
@@ -162,7 +169,7 @@ MODELS = {
         "label": "DeepSeek Flash",
         "aliases": ("ds", "deepseek", "flash"),
         "prices": {"input": 0.30, "cached": 0.006, "cache_write": 0, "output": 1.20},
-        "web": False,
+        "web_tool_type": "web_search_20250305",
         "effort": False,
     },
     "deepseek-v4-pro": {
@@ -170,7 +177,7 @@ MODELS = {
         "label": "DeepSeek V4 Pro",
         "aliases": ("dspro", "v4pro"),
         "prices": {"input": 1.32, "cached": 0.044, "cache_write": 0, "output": 3.96},
-        "web": False,
+        "web_tool_type": "web_search_20250305",
         "effort": False,
     },
 
@@ -180,7 +187,6 @@ MODELS = {
         "label": "通義千問 Max",
         "aliases": ("qwen", "qmax"),
         "prices": {"input": 2.40, "cached": 0.48, "cache_write": 0, "output": 9.60},
-        "web": False,
         "effort": False,
     },
     "qwen-plus": {
@@ -188,7 +194,6 @@ MODELS = {
         "label": "通義千問 Plus",
         "aliases": ("qplus",),
         "prices": {"input": 0.80, "cached": 0.16, "cache_write": 0, "output": 2.00},
-        "web": False,
         "effort": False,
     },
 
@@ -198,7 +203,6 @@ MODELS = {
         "label": "Kimi K2 Turbo",
         "aliases": ("kimi", "k2"),
         "prices": {"input": 4.00, "cached": 1.00, "cache_write": 0, "output": 16.00},
-        "web": False,
         "effort": False,
     },
 
@@ -208,7 +212,6 @@ MODELS = {
         "label": "智譜 GLM-4.6",
         "aliases": ("glm",),
         "prices": {"input": 2.00, "cached": 0.40, "cache_write": 0, "output": 8.00},
-        "web": False,
         "effort": False,
     },
 
@@ -218,7 +221,6 @@ MODELS = {
         "label": "豆包 Seed 1.6",
         "aliases": ("doubao", "seed"),
         "prices": {"input": 0.80, "cached": 0.16, "cache_write": 0, "output": 8.00},
-        "web": False,
         "effort": False,
     },
 }
@@ -325,6 +327,52 @@ def get_base_url(provider_key):
     return provider.get("base_url")
 
 
+@dataclass
+class WebRoute:
+    """web=true 時這個請求該怎麼送。
+
+    kind / base_url 可能跟廠家平常用的不一樣 —— DeepSeek 的搜尋只在 Anthropic
+    相容端點上，所以同一個模型會因為開不開搜尋而走到兩個不同的協定與網址。
+    client_key 是 client 快取的鍵，兩條路由各自持有一個 client。
+    """
+    kind: str
+    base_url: str | None
+    tool_type: str
+    client_key: str
+
+
+def supports_web(model):
+    """這個模型有沒有廠家提供的內建網頁搜尋。"""
+    return bool(model.get("web_tool_type"))
+
+
+def web_route(model):
+    """開啟 web 時要走的路由；模型不支援內建搜尋時回 None。
+
+    大多數廠家（Anthropic）就在原本那條路徑上加一個 server tool；DeepSeek 要
+    換端點與協定，靠廠家設定裡的 web_endpoint 描述。
+    """
+    tool_type = model.get("web_tool_type")
+    if not tool_type:
+        return None
+    provider_key = model["provider"]
+    provider = model["provider_config"]
+    endpoint = provider.get("web_endpoint")
+    if endpoint:
+        return WebRoute(
+            kind=endpoint["kind"],
+            base_url=endpoint["base_url"],
+            tool_type=tool_type,
+            client_key=f"{provider_key}@web",
+        )
+    return WebRoute(
+        kind=provider["kind"],
+        base_url=get_base_url(provider_key),
+        tool_type=tool_type,
+        client_key=provider_key,
+    )
+
+
 def has_credentials(provider_key):
     return get_api_key(provider_key) is not None
 
@@ -374,11 +422,13 @@ def format_model_list(current=None):
         for model_key, model in entries:
             marker = "*" if model_key == current_key else " "
             aliases = "、".join(model.get("aliases", ())) or "—"
+            search = " 🔎" if model.get("web_tool_type") else ""
             lines.append(
                 f"{marker} {model_key}（{aliases}）"
-                f" {format_price_summary(model_key)} /百萬"
+                f" {format_price_summary(model_key)} /百萬{search}"
             )
         lines.append("")
+    lines.append("🔎 = 支援 {\"web\":true} 內建網頁搜尋")
     lines.append("切換本對話：/bot model deepseek-flash（或短別名 /bot model ds）")
     lines.append('只換這一則：/bot {"model":"ds"} 你的問題')
     return "\n".join(lines).strip()

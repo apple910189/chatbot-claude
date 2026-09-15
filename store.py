@@ -67,6 +67,7 @@ CREATE TABLE IF NOT EXISTS requests (
     currency TEXT,
     effort TEXT,
     web_enabled INTEGER,
+    web_search_requests INTEGER,
     latency_ms INTEGER,
     input_tokens INTEGER,
     real_input_tokens INTEGER,
@@ -118,6 +119,7 @@ MIGRATIONS = [
     ("conversations", "model", "TEXT"),
     ("requests", "provider", "TEXT"),
     ("requests", "currency", "TEXT"),
+    ("requests", "web_search_requests", "INTEGER"),
 ]
 
 
@@ -349,7 +351,8 @@ class Store:
     def create_request(self, **fields):
         columns = [
             "conversation_id", "user_message_id", "assistant_message_id",
-            "provider", "model", "currency", "effort", "web_enabled", "latency_ms",
+            "provider", "model", "currency", "effort", "web_enabled",
+            "web_search_requests", "latency_ms",
             "input_tokens", "real_input_tokens", "cached_tokens", "output_tokens",
             "reasoning_tokens", "total_tokens",
             "input_cost", "cached_cost", "output_cost", "cost",

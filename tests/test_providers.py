@@ -56,6 +56,7 @@ class CurrencyTest(unittest.TestCase):
         """DeepSeek 官方定價表是美金，不要因為它是中國廠家就想當然爾用人民幣。"""
         self.assertEqual(providers.get_currency("deepseek-flash"), "USD")
         self.assertEqual(providers.get_currency("qwen-max"), "CNY")
+        self.assertEqual(providers.get_currency("kimi"), "CNY")
         self.assertEqual(providers.get_currency("claude-sonnet-5"), "USD")
         self.assertEqual(providers.get_currency("gpt-5.1"), "USD")
 
@@ -75,6 +76,42 @@ class CurrencyTest(unittest.TestCase):
     def test_價格摘要用對貨幣符號(self):
         self.assertTrue(providers.format_price_summary("qwen-max").startswith("¥"))
         self.assertTrue(providers.format_price_summary("claude-sonnet-5").startswith("$"))
+
+
+class WebRouteTest(unittest.TestCase):
+    """哪些模型有內建搜尋、開了要走哪條路。"""
+
+    def test_deepseek_的搜尋要換到_anthropic_端點(self):
+        """實測結果：OpenAI 端點送 web_search 會 400（unknown variant），
+        只有 Anthropic 相容端點吃得下 web_search_20250305。"""
+        route = providers.web_route(providers.get_model("ds"))
+        self.assertEqual(route.kind, "anthropic")
+        self.assertEqual(route.base_url, "https://api.deepseek.com/anthropic")
+        self.assertEqual(route.tool_type, "web_search_20250305")
+
+    def test_anthropic_自己不用換端點(self):
+        route = providers.web_route(providers.get_model("sonnet"))
+        self.assertEqual(route.kind, "anthropic")
+        self.assertEqual(route.tool_type, "web_search_20260209")
+
+    def test_換端點的路由要有自己的_client_快取鍵(self):
+        """同一個廠家兩條路由並存，共用 client 會把 base_url 弄錯。"""
+        ds = providers.web_route(providers.get_model("ds"))
+        self.assertNotEqual(ds.client_key, "deepseek")
+        anthropic = providers.web_route(providers.get_model("haiku"))
+        self.assertEqual(anthropic.client_key, "anthropic")
+
+    def test_不支援的模型回_None(self):
+        for name in ("qwen-max", "gpt-5.1", "kimi", "glm"):
+            self.assertIsNone(providers.web_route(providers.get_model(name)), name)
+            self.assertFalse(providers.supports_web(providers.get_model(name)), name)
+
+    def test_清單會標出可搜尋的模型(self):
+        text = providers.format_model_list()
+        flash = [l for l in text.split("\n") if "deepseek-flash" in l][0]
+        qwen = [l for l in text.split("\n") if "qwen-max" in l][0]
+        self.assertIn("🔎", flash)
+        self.assertNotIn("🔎", qwen)
 
 
 class FormatModelListTest(unittest.TestCase):
