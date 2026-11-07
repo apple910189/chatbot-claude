@@ -11,6 +11,28 @@ def log(msg):
     print(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] {msg}", flush=True)
 
 
+def describe_exception_chain(exc, limit=5):
+    """把例外連同 __cause__ / __context__ 鏈攤成一行，給 log 用。
+
+    llm.py 會把 SDK 的連線錯誤翻成中文再 `raise ... from e`，翻譯後的訊息
+    分不出超時、連線被拒還是 DNS 失敗；真正的原因在鏈的下游（SDK 例外，再
+    往下是 httpx / socket 的 errno）。這裡把每一層的類別名與訊息都列出來。
+    """
+    parts = []
+    seen = set()
+    cur = exc
+    while cur is not None and id(cur) not in seen and len(parts) < limit:
+        seen.add(id(cur))
+        text = str(cur).strip()
+        name = type(cur).__name__
+        part = f"{name}: {text}" if text else name
+        # httpx 的例外會再包一層同名同訊息的 httpcore 例外，連續重複就只留一個。
+        if not parts or parts[-1] != part:
+            parts.append(part)
+        cur = cur.__cause__ or (None if cur.__suppress_context__ else cur.__context__)
+    return " ← ".join(parts)
+
+
 def normalize_identity(raw):
     """正規化用戶 ID：小寫、去空白；email 原樣保留，電話去掉空白/-/()。"""
     if raw is None:

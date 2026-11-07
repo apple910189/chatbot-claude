@@ -22,7 +22,7 @@ from imessage_db import MessagesDatabaseAccessError, MessagesDB
 from llm import BotAnswer, ask_llm
 from store import Store
 from textextract import extract_bot_prompt, extract_message_text
-from utils import log, normalize_identity, resolve_chat_alias
+from utils import describe_exception_chain, log, normalize_identity, resolve_chat_alias
 from version import version_line
 
 # fallback 是防漏事件的保險網；閒置時每次醒來只做一次 ROWID 索引查詢，成本極低。
@@ -506,7 +506,8 @@ def handle_message(store, row):
     try:
         answer = ask_llm(messages, config)
     except Exception as e:
-        log(f"LLM 呼叫失敗：{e}")
+        # iMessage 回覆維持翻譯後的中文；log 留下整條例外鏈，才分得出超時與連線被拒。
+        log(f"LLM 呼叫失敗：{describe_exception_chain(e)}")
         answer = BotAnswer(text=f"⚠️ 發生錯誤：{e}", metadata=None)
 
     message_count = store.count_messages(conv["id"])
