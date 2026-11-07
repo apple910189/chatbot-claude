@@ -7,6 +7,13 @@
 規則：使用者看得到的新功能 → 中位數 +1；只修 bug 或改文案 → 尾數 +1；
 不相容的改動（例如指令改名、資料庫欄位語意變更）→ 首位 +1。
 
+## 1.3.1
+
+- **LLM 呼叫失敗時，log 記下整條例外鏈**（例如 `APIConnectionError:
+  Connection error. ← ConnectError: [Errno 61] Connection refused`）。原本只
+  記翻譯後的中文，超時、連線被拒、DNS 失敗三種看起來一模一樣。iMessage 回覆
+  的文字不變。
+
 ## 1.3.0
 
 - **DeepSeek 支援 `{"web":true}` 內建網頁搜尋**。它的搜尋只存在於 Anthropic
