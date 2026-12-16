@@ -454,7 +454,7 @@ def handle_message(store, row):
         )
         if user_msg_id is None:
             return   # imessage_rowid 撞 unique index：重複訊息
-        if SIGNUP_CODE in prompt.lower():
+        if SIGNUP_CODE and SIGNUP_CODE in prompt.lower():
             store.allow_user(user["id"])
             reply_body = SIGNUP_SUCCESS_MESSAGE
         else:
@@ -594,6 +594,9 @@ def run():
 
 
 def main():
+    if not BOT_ACCOUNT:
+        print("BOT_ACCOUNT 未設定：請在 .env 填入這台 Mac 的 Messages 登入帳號，然後重新執行。")
+        sys.exit(1)
     try:
         run()
     except MessagesDatabaseAccessError as e:

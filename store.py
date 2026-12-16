@@ -154,7 +154,10 @@ class Store:
     # ---- users ----
 
     def seed_bot_account(self):
-        self.get_or_create_user(BOT_ACCOUNT.strip().lower(), is_allowed=1)
+        # 沒設定 BOT_ACCOUNT 時 main.py 不會啟動；這裡只是讓單獨建 Store 的
+        # 測試或工具不會因為 None.strip() 而炸掉。
+        if BOT_ACCOUNT:
+            self.get_or_create_user(BOT_ACCOUNT.strip().lower(), is_allowed=1)
 
     def get_or_create_user(self, imessage_id, display_name=None, is_allowed=0):
         """INSERT ... ON CONFLICT DO UPDATE；is_allowed 只升不降。"""
