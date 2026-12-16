@@ -26,17 +26,19 @@
 
 ### 1. 準備環境
 
-- macOS（必須登入 iMessage 的那台機器，登入帳號 = `BOT_ACCOUNT`，預設 `you@example.com`）
+- macOS（必須登入 iMessage 的那台機器，登入帳號要填進 `.env` 的 `BOT_ACCOUNT`）
 - 安裝 [uv](https://docs.astral.sh/uv/)
 
 ### 2. 設定金鑰
 
 ```bash
 cp .env.example .env
-# 編輯 .env，填入你要用的廠家金鑰（至少一家）
+# 編輯 .env：填 BOT_ACCOUNT（必填），以及你要用的廠家金鑰（至少一家）
 ```
 
-`.env` 只放金鑰；**模型清單本身在 `providers.py`**。只填你要用的那幾家就好，沒填金鑰的廠家會在 `/bot models` 標成「未設」，切過去時也會提醒。想改全域預設模型就設 `DEFAULT_MODEL`（可填短別名，例如 `DEFAULT_MODEL=ds`）。
+`BOT_ACCOUNT` 是這台 Mac 的 Messages 登入帳號，沒填的話 bot 不會啟動。註冊口令 `SIGNUP_CODE` 和聊天室代號 `CHAT_ALIAS` 是選填，說明見 `.env.example`。
+
+**模型清單本身在 `providers.py`**，`.env` 只放金鑰與帳號設定。只填你要用的那幾家就好，沒填金鑰的廠家會在 `/bot models` 標成「未設」，切過去時也會提醒。想改全域預設模型就設 `DEFAULT_MODEL`（可填短別名，例如 `DEFAULT_MODEL=ds`）。
 
 | 廠家 | 金鑰環境變數 | 中國直連 |
 |---|---|---|
@@ -179,10 +181,10 @@ DeepSeek 兩個模型（`/bot models` 清單上標 `🔎` 的）。不支援的�
 
 ### 註冊（access control）
 
-沒有預設白名單；除了 `BOT_ACCOUNT` 本人，所有用戶第一次使用都必須註冊：
+沒有預設白名單；除了 `BOT_ACCOUNT` 本人，所有用戶第一次使用都必須註冊。註冊口令設在 `.env` 的 `SIGNUP_CODE`（不分大小寫）；沒設定就關閉自助註冊，只有 `BOT_ACCOUNT` 能用。
 
 - 第一次傳 `/bot hi` → 收到「你目前不是註冊用戶，請輸入註冊口令後再使用。」
-- 傳 `/bot signup 888` → 「註冊成功，現在可以使用 chatbot。」之後即可正常使用。
+- 傳 `/bot <SIGNUP_CODE>` → 「註冊成功，現在可以使用 chatbot。」之後即可正常使用。
 
 ## 手動驗收手冊（需在有權限的 macOS 上執行）
 
@@ -191,7 +193,7 @@ DeepSeek 兩個模型（`/bot models` 清單上標 `🔎` 的）。不支援的�
 3. **秒級偵測**：`/bot 你好` → 秒級收到回覆（非固定輪詢延遲），回覆內容前有 usage/cost 標頭。
 4. **對話指令**：`/bot new 測試` → `/bot list`（看到 `*` 標記）→ `/bot use <id>` → `/bot current` → `/bot rename <id> 新名` → `/bot delete <id>` 全部按文案回覆。
 5. **歷史注入**：連續兩次 `/bot` 問答，第二次回答能接住第一次的上下文；`/bot {"history":0} ...` 則不帶。
-6. **註冊牆**：任何非 `BOT_ACCOUNT` 的帳號第一次傳 `/bot hi` → 收到註冊提示；傳 `/bot signup 888` → 註冊成功，之後可正常使用。
+6. **註冊牆**：任何非 `BOT_ACCOUNT` 的帳號第一次傳 `/bot hi` → 收到註冊提示；傳 `/bot <SIGNUP_CODE>` → 註冊成功，之後可正常使用。
 7. **自問自答**：從 `BOT_ACCOUNT` 自己傳 `/bot 測試` → 免註冊直接得到回答；檢查 `chatbot.db` 的 `messages` 表，該次來回恰好兩筆（1 筆 user + 1 筆 assistant），且 bot 的回覆不會再觸發新一輪問答（無自我迴圈）。
 8. **VPN 斷線**：關閉 VPN（或斷網）→ `/bot hi` → 收到含「請手動開啟 VPN 後再試」的錯誤回覆，程式不崩潰。
 9. **紀錄一致**：`chatbot.db` 中 `messages` / `requests` 有對應紀錄，`requests.cost` 與回覆中的 `💰 Cost` 一致。

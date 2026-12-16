@@ -33,7 +33,7 @@ macOS iMessage × Claude 聊天機器人。
 
 ```sh
 uv run main.py                                  # 長駐前景，Ctrl-C 乾淨退出
-uv run python -m unittest discover -v           # 74 個測試
+uv run python -m unittest discover -v           # 101 個測試
 ```
 
 ## 你沒辦法端對端測這個專案

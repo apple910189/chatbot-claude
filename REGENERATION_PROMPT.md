@@ -140,7 +140,7 @@ prompt 支援兩種行內語法(在丟給 LLM 前解析,函式名 `parse_prompt_
 
 ### bot 專用帳號
 
-`BOT_ACCOUNT`(config 常數,預設 `you@example.com`,可用環境變數 `BOT_ACCOUNT` 覆蓋)身兼三個角色:
+`BOT_ACCOUNT`(從環境變數 `BOT_ACCOUNT` 讀取,必填、沒有預設值;沒設定時 `main()` 印出原因後結束)身兼三個角色:
 
 1. **收訊主體**:這台 Mac 的 Messages 登入帳號,chat.db 裡的訊息都是它收到/送出的。
 2. **送信服務**:AppleScript 用 `service id "<BOT_ACCOUNT>"` 選擇送信帳號(見第 10 節)。
@@ -159,7 +159,7 @@ bot 送出的回覆本身也會以 `is_from_me=1` 的新 row 出現在 chat.db,�
 - **沒有預設白名單**(不存在 `DEFAULT_ALLOWED_USERS` 這種東西):所有用戶第一次使用都必須註冊。唯一例外是 `BOT_ACCOUNT` 自己 —— `store.py` 啟動時把它 seed 成 `is_allowed=1`,否則啟動自測 `/bot Good day!` 會被註冊牆擋下。
 - 用戶身分:自己發的訊息(`is_from_me=1`)用 `BOT_ACCOUNT`;別人發的用 `handle.id`(fallback:chat_identifier、chat display_name)。ID 一律先正規化:小寫、去空白;含 `@` 視為 email 原樣保留,否則去掉空白、`-`、`()`(電話號碼)。
 - 非 allowed 用戶送 `/bot ...`:
-  - 內容含註冊口令 `signup 888` → 設 `is_allowed=1`,回覆 `註冊成功，現在可以使用 chatbot。`
+  - 內容含註冊口令 `SIGNUP_CODE`(環境變數,讀入時去空白轉小寫,與小寫後的訊息比對;未設定則一律視為不含) → 設 `is_allowed=1`,回覆 `註冊成功，現在可以使用 chatbot。`
   - 否則回覆 `你目前不是註冊用戶，請輸入註冊口令後再使用。`
   - 兩種情況都要把來回訊息寫進 `chatbot.db`,且不呼叫 LLM。
 
@@ -377,29 +377,24 @@ CREATE INDEX IF NOT EXISTS idx_requests_user_message ON requests(user_message_id
 ## 13. 常數附錄(`config.py`,原樣照抄)
 
 ```python
+import json
 import os
 from dotenv import load_dotenv
 
 load_dotenv()
 
-CHAT_ALIAS = {
-    "群組A": "qt1",
-    "群組B": "sw",
-    "iPhone": "phone",
-    "群組C": "little"
-}
+# 聊天室名稱 → 代號(JSON),例如 CHAT_ALIAS='{"家人群組": "family"}'
+CHAT_ALIAS = json.loads(os.getenv("CHAT_ALIAS") or "{}")
 
-SIGNUP_CODE = "signup 888"
+# 註冊口令;留空代表關閉自助註冊
+SIGNUP_CODE = os.getenv("SIGNUP_CODE", "").strip().lower() or None
 
 SIGNUP_REQUIRED_MESSAGE = "你目前不是註冊用戶，請輸入註冊口令後再使用。"
 
 SIGNUP_SUCCESS_MESSAGE = "註冊成功，現在可以使用 chatbot。"
 
-# bot 專用帳號:收訊主體、AppleScript 送信服務、唯一免註冊的帳號。
-BOT_ACCOUNT = os.getenv(
-    "BOT_ACCOUNT",
-    "you@example.com"
-)
+# bot 專用帳號:收訊主體、AppleScript 送信服務、唯一免註冊的帳號。必填。
+BOT_ACCOUNT = os.getenv("BOT_ACCOUNT", "").strip() or None
 
 DEFAULT_CONFIG = {
     "v": 3,
@@ -453,7 +448,7 @@ MODEL_PRICES = {
 9. `/bot 你好` → 秒級偵測(非固定輪詢延遲),回覆內容前有 usage/cost 標頭。
 10. `/bot new 測試` → `/bot list`(看到 `*` 標記)→ `/bot use <id>` → `/bot current` → `/bot rename <id> 新名` → `/bot delete <id>` 全部按第 7 節文案回覆。
 11. 連續兩次 `/bot` 問答後,第二次回答能接住第一次的上下文(預設歷史注入);`/bot {"history":0} ...` 則不帶。
-12. 任何非 `BOT_ACCOUNT` 的帳號第一次傳 `/bot hi` → 收到註冊提示;傳 `/bot signup 888` → 註冊成功,之後可正常使用(全專案不存在預設白名單)。
+12. 任何非 `BOT_ACCOUNT` 的帳號第一次傳 `/bot hi` → 收到註冊提示;傳 `/bot <SIGNUP_CODE>` → 註冊成功,之後可正常使用(全專案不存在預設白名單)。
 13. **自問自答**:從 `BOT_ACCOUNT` 自己傳 `/bot 測試` → 免註冊直接得到回答;檢查 `chatbot.db` 的 `messages` 表,該次來回**恰好兩筆**(1 筆 user + 1 筆 assistant),且 bot 的回覆不會再觸發新一輪問答(無自我迴圈)。
 14. 關閉 VPN(或斷網)→ `/bot hi` → 收到含「請手動開啟 VPN 後再試」的錯誤回覆,程式不崩潰。
 15. `chatbot.db` 中 `messages` / `requests` 有對應紀錄,`requests.cost` 與回覆中的 `💰 Cost` 一致。
